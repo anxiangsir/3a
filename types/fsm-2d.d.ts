@@ -19,6 +19,7 @@ export class DashFSM2D { [key: string]: any; constructor(opts?: Record<string, a
 export class AirSprintFSM2D { [key: string]: any; constructor(host: any, opts?: Record<string, any>); }
 export class GroundSprintFSM2D { [key: string]: any; constructor(host: any, opts?: Record<string, any>); }
 export class WallSlideFSM2D { [key: string]: any; constructor(opts?: Record<string, any>); }
+export class ChargeSlashFSM2D { [key: string]: any; constructor(); }
 export class SpriteAnim2D { [key: string]: any; constructor(clips?: Record<string, any>); }
 export class SpriteVfxPool2D { [key: string]: any; constructor(); }
 export class Camera2DFx { [key: string]: any; constructor(opts?: Record<string, any>); }

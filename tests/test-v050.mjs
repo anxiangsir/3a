@@ -62,6 +62,7 @@ import {
   AirSprintFSM2D,
   GroundSprintFSM2D,
   WallSlideFSM2D,
+  ChargeSlashFSM2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -739,6 +740,53 @@ async function testPlatformerAndAudio2D() {
   assert.equal(Math.round(wall.jumpVx()), -992);
   wall.leave();
   assert.equal(wall.onWall, 0);
+
+  // ChargeSlashFSM2D: effect/hit window/end and Witch chain restart.
+  const slashSource = {
+    actorFrameCount: 4, actorFps: 10, totalDuration: 1,
+    effectTrigger: 0.2, effectDuration: 0.5, effectFrameCount: 5, effectFps: 10,
+    windows: [{ open: 0, close: 0.4, hitInterval: 0.1, shape: {} }],
+    maxChain: 2, loopFps: 10, loopFrameCount: 4, loopEventFrame: 1,
+  };
+  const slash = new ChargeSlashFSM2D();
+  const slashHornet = {
+    chargeSlashElapsed: -1, chargeSlashCrestId: "", chargeSlashHitSets: [], chargeSlashHitTicks: [],
+    chargeSlashBraked: false, chargeSlashEffectStart: 0, chargeSlashCommitAt: -1, chargeSlashNextLoopAt: -1,
+    chargeSlashEndAt: 0, chargeSlashChainCount: 0, chargeSlashQueued: false,
+  };
+  slash.start("hunter", slashSource);
+  slash.sync(slashHornet);
+  assert.equal(slashHornet.chargeSlashElapsed, 0);
+  assert.equal(slashHornet.chargeSlashEffectStart, 0.2);
+  assert.equal(slashHornet.chargeSlashEndAt, 1);
+  assert.equal(slashHornet.chargeSlashChainCount, 1);
+  assert.equal(slash.hitSets.length, 1);
+  let slashState = slash.update(0.1, slashSource);
+  assert.equal(slashState.effect, false);
+  assert.equal(slashState.windows.length, 0);
+  slashState = slash.update(0.15, slashSource);
+  assert.equal(slashState.effect, true);
+  assert.equal(slashState.windows.length, 1);
+  assert.equal(slashState.windows[0].index, 0);
+  slash.markBraked();
+  assert.equal(slash.braked, true);
+  slashState = slash.update(0.8, slashSource);
+  assert.equal(slashState.ended, true);
+  assert.equal(slash.elapsed, -1);
+
+  const witchSource = { ...slashSource, maxChain: 2, loopFps: 10, loopFrameCount: 4, loopEventFrame: 1, effectDuration: 0.2 };
+  slash.start("witch", witchSource);
+  slash.queue();
+  slashState = slash.update(0.31, witchSource);
+  assert.equal(slashState.witchChain, true);
+  assert.equal(slash.nextLoopAt, 0.4);
+  assert.equal(slash.commitAt, 0.7);
+  slashState = slash.update(0.1, witchSource);
+  assert.equal(slashState.witchLoop, true);
+  assert.equal(slash.chainCount, 2);
+  assert.equal(slash.effectStart, 0.4);
+  slash.reset();
+  assert.equal(slash.elapsed, -1);
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];

@@ -10,6 +10,7 @@ export { DashFSM2D } from "./platformer/dash-fsm-2d.js";
 export { AirSprintFSM2D } from "./platformer/air-sprint-fsm-2d.js";
 export { GroundSprintFSM2D } from "./platformer/ground-sprint-fsm-2d.js";
 export { WallSlideFSM2D } from "./platformer/wall-slide-fsm-2d.js";
+export { ChargeSlashFSM2D } from "./platformer/charge-slash-fsm-2d.js";
 export {
   SpriteAnim2D,
   SpriteVfxPool2D,
