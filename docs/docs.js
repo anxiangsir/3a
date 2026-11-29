@@ -501,26 +501,6 @@ const TUTORIAL_CATEGORIES = [
       },
     ],
   },
-  {
-    id: "fable",
-    label: { zh: "Fable 5.2 作品借鉴", en: "From Fable 5.2 Works" },
-    desc: {
-      zh: "从 88 个 Claude Fable 5.2 开源作品里挑出的引擎技术：IK 与步态、流场导航、区块 WFC、过场导演、风格化后处理、动态分辨率、程序化音频、交通与飞行。",
-      en: "Engine techniques picked from 88 open-source Claude Fable 5.2 works: IK and gaits, flow-field navigation, chunked WFC, a cutscene director, stylized post, dynamic resolution, procedural audio, traffic and flight.",
-    },
-    items: [
-      {
-        id: "tutorials/fable-techniques",
-        label: { zh: "Fable 5.2 作品引擎技术移植", en: "Techniques from Fable 5.2" },
-        kicker: "17 MODULES + STYLIZE LAB",
-        title: { zh: "Fable 5.2 作品引擎技术移植", en: "Engine Techniques from Fable 5.2 Works" },
-        desc: {
-          zh: "MIT 作品移植代码并署名，无许可、copyleft 和非商用作品只借思路独立实现。全部按需启用，附测试和风格化后处理实验页。",
-          en: "Code ported with attribution from MIT works; ideas reimplemented independently from unlicensed, copyleft and non-commercial ones. All opt-in, with tests and a stylized-post lab.",
-        },
-      },
-    ],
-  },
 ];
 const TUTORIAL_CATEGORY_OF = new Map(TUTORIAL_CATEGORIES.flatMap((cat) => cat.items.map((t) => [t.id, cat])));
 
@@ -867,7 +847,6 @@ function buildPages() {
           <h2 id="unreleased" data-toc="${isZh ? "未发布" : "Unreleased"}"><span class="release-head"><span>${isZh ? "未发布（main）" : "Unreleased (main)"}</span></span></h2>
           <ul>
             <li><strong>${isZh ? "统一调试桥与 source map" : "Unified debug bridge & source maps"}</strong>：${isZh ? "<code>DebugBridge.attach()</code> 新增运行时控制契约：<code>window.__3A_DEBUG__</code> 在 <code>3a/3d</code>、<code>3a/vehicle</code>、<code>3a/2d</code> 上统一提供 <code>ready</code>、<code>state()</code>、<code>step(dt, frames)</code>、<code>setKey()</code>、<code>reset(seed)</code>、<code>pause()</code>、<code>resume()</code>，非法参数直接抛错。<code>?qa=1</code> 由桥接管时钟，<code>?seed=</code> 让 <code>Math.random</code> 可复现。combat-3d 与 boss-2d 示例接入该契约（此前 <code>bun run test:e2e</code> 依赖的钩子在这两个示例里不存在）。<code>bun run build</code> 输出 <code>build/*.map</code>，<code>bun run serve</code> / <code>3a serve</code> 通过 <code>SourceMap</code> 响应头下发。用法见<a href=\"#/getting-started/debugging\">《浏览器调试》</a>。行为变化：<code>?qa=1</code> 下 <code>Action3DEngine.startLoop()</code> 与 <code>VehicleWorld.start()</code> 不再启动循环（<code>VehicleWorld</code> 也不再自动推进一帧），由 <code>step()</code> 或 <code>resume()</code> 驱动；<code>Animator.play()</code> 硬切（<code>fade: 0</code>）时把 mixer 时钟归零。" : "<code>DebugBridge.attach()</code> adds a runtime-control contract: <code>window.__3A_DEBUG__</code> exposes <code>ready</code>, <code>state()</code>, <code>step(dt, frames)</code>, <code>setKey()</code>, <code>reset(seed)</code>, <code>pause()</code> and <code>resume()</code> identically on <code>3a/3d</code>, <code>3a/vehicle</code> and <code>3a/2d</code>, and rejects invalid arguments by throwing. <code>?qa=1</code> hands the clock to the bridge and <code>?seed=</code> makes <code>Math.random</code> reproducible. The combat-3d and boss-2d examples now implement the contract (the hooks <code>bun run test:e2e</code> relies on did not exist in those two examples). <code>bun run build</code> writes <code>build/*.map</code>, served by <code>bun run serve</code> / <code>3a serve</code> through the <code>SourceMap</code> response header. See <a href=\"#/getting-started/debugging\">Debugging in the Browser</a>. Behaviour changes: under <code>?qa=1</code>, <code>Action3DEngine.startLoop()</code> and <code>VehicleWorld.start()</code> no longer start the loop (and <code>VehicleWorld</code> no longer advances one frame on its own); drive them with <code>step()</code> or <code>resume()</code>. <code>Animator.play()</code> restarts the mixer clock on a hard cut (<code>fade: 0</code>)."}</li>
-            <li><strong>${isZh ? "Fable 5.2 作品借鉴" : "Techniques from Fable 5.2 works"}</strong>：${isZh ? "从 88 个开源 Fable 5.2 作品移植或独立实现 17 个模块：<code>LimbIK</code> / <code>ProceduralGait</code>、<code>SpineDeform</code>、<code>FlowFieldNav</code>、<code>WfcChunkGen</code>、<code>FirstPersonRig</code>、<code>CutsceneDirector</code> / <code>CinematicGradePass</code>、<code>StylizePasses</code>（配 <code>PostProcessStack.insertPass</code>）、<code>ResolutionGovernor</code> / <code>ShaderCompileMonitor</code>（<code>Stage</code> 可选接入）、<code>SynthAudio</code> / <code>SynthWorklet</code>、<code>TrafficSystem</code>、<code>AircraftPhysics</code> / <code>WindField</code>、<code>SakugaFx2D</code>，以及 <code>GamepadBridge</code> 分型震动。署名见 <code>THIRD_PARTY_NOTICES.md</code>，测试用 <code>bun run test:fable</code>，详见教程<a href=\"#/tutorials/fable-techniques\">《Fable 5.2 作品引擎技术移植》</a>。" : "17 modules ported or reimplemented from 88 open-source Fable 5.2 works: <code>LimbIK</code> / <code>ProceduralGait</code>, <code>SpineDeform</code>, <code>FlowFieldNav</code>, <code>WfcChunkGen</code>, <code>FirstPersonRig</code>, <code>CutsceneDirector</code> / <code>CinematicGradePass</code>, <code>StylizePasses</code> (with <code>PostProcessStack.insertPass</code>), <code>ResolutionGovernor</code> / <code>ShaderCompileMonitor</code> (opt-in on <code>Stage</code>), <code>SynthAudio</code> / <code>SynthWorklet</code>, <code>TrafficSystem</code>, <code>AircraftPhysics</code> / <code>WindField</code>, <code>SakugaFx2D</code>, plus cause-typed <code>GamepadBridge</code> rumble. Attributions in <code>THIRD_PARTY_NOTICES.md</code>; tests via <code>bun run test:fable</code>; see <a href=\"#/tutorials/fable-techniques\">Engine Techniques from Fable 5.2 Works</a>."}</li>
             <li><strong>${isZh ? "2025–2026 图形学算法" : "2025–2026 graphics algorithms"}</strong>：${isZh ? "<code>3a/3d</code> 新增 WebGL2 / CPU 实现：着色器光追 <code>GpuSceneBVH</code>、ReSTIR DI/GI（含兼容性邻居选择与 ReSTCV）、DDGI / Mobile-DDGI / SH 辐射缓存、四面体笼光追、alpha 掩码 DAG、合并节点 BVH、Jackknife 透射率体积与 Gabor Fields、IPBF / DFSPH + Tube Maps、ST-FLIP 与 GPU 烟雾、改进 curl noise 与 Mixwell、Divide-and-Truncate / 可切割软体 / VBD + 周期 Anderson 加速、恒定时间闪点 NDF 与形变波纹理、体积近似毛发多次散射、运动矢量；Mob-SS 超分（CC BY-NC）单独放在 <code>3a/t1</code>。每项附 <code>examples/*-lab-3d.html</code> 实验页与 <code>bun run test:papers</code> 对照测试，详见教程<a href=\"#/tutorials/paper-graphics\">《2025–2026 图形学算法实战》</a>。" : "<code>3a/3d</code> adds WebGL2 / CPU implementations: shader ray tracing (<code>GpuSceneBVH</code>), ReSTIR DI/GI with compatibility-guided neighbors and ReSTCV, DDGI / Mobile-DDGI / SH radiance cache, tet-cage ray tracing, alpha-mask DAG, merged-node BVH, jackknife-transmittance volumes and Gabor Fields, IPBF / DFSPH with Tube Maps, ST-FLIP and GPU smoke, improved curl noise and Mixwell, Divide-and-Truncate / dissectible soft bodies / VBD with periodic Anderson acceleration, constant-time glint NDFs and deformable wave textures, volumetric fur multiple scattering, and motion vectors; Mob-SS super-resolution (CC BY-NC) ships separately as <code>3a/t1</code>. Each has an <code>examples/*-lab-3d.html</code> lab and baseline tests in <code>bun run test:papers</code>; see the <a href=\"#/tutorials/paper-graphics\">2025–2026 Graphics Algorithms</a> tutorial."}</li>
             <li><strong>${isZh ? "新教程与教程分类" : "New tutorials, grouped by category"}</strong>：${isZh ? "新增<a href=\"#/tutorials/command-reading-ai\">《纯代码读玩家指令与反制 AI》</a>、<a href=\"#/tutorials/nextgen-physics\">《越级物理与几何内核》</a>（AVBD 刚体、VBD+OGC 布料、Voronoi 碎裂、SSFR 水面、EWA 3DGS）、<a href=\"#/tutorials/classical-gfx\">《底层 WebGL2 传统图形学实验室》</a>（Fire-X 燃烧、LBM、MPM 沙土、光追烘焙）。教程不再编号，改为按玩法与 AI、渲染与特效、物理与模拟、资源与管线四类分组。" : "Adds <a href=\"#/tutorials/command-reading-ai\">Pure-Code Command-Reading &amp; Counter AI</a>, <a href=\"#/tutorials/nextgen-physics\">Next-Gen Physics &amp; Geometry Kernel</a> (AVBD rigid bodies, VBD+OGC cloth, Voronoi fracture, SSFR water, EWA 3DGS) and <a href=\"#/tutorials/classical-gfx\">Raw WebGL2 Classical Graphics Lab</a> (Fire-X combustion, LBM, MPM sand, path-traced baking). Tutorials are no longer numbered; they are grouped into Gameplay &amp; AI, Rendering &amp; VFX, Physics &amp; Simulation, and Assets &amp; Pipeline."}</li>
             <li><strong>${isZh ? "示例沙盒统一画面" : "Unified look for the example sandboxes"}</strong>：${isZh ? "新增 <code>examples/shared/look.js</code>（程序化渐变天空 + PMREM 环境光、同色雾、接触阴影地面、主光/轮廓光/半球光、HDR 后期）和 <code>examples/shared/lab.css</code>（统一面板样式），实验页统一改用；仍然零外部素材，实验页的对比方法和测量路径不变。<code>Stage.setupEnvironment</code> 现在读取 <code>sky.zenith</code>/<code>top</code>、<code>horizon</code>、<code>ground</code>、<code>glow</code>、<code>clouds</code>，渐变同时作为背景和环境光照；新增 <code>Stage.setPostProcess()</code>。<code>OpenWorldStage</code> 在没有加载 HDR 天空时按天气预设烘焙程序化天空和环境贴图。修复 <code>VehiclePhysics</code> 给没有顶点色的模型开启 <code>vertexColors</code>、导致这些零件渲染成黑色的问题。2D 示例 boss-2d 和 command-reading-ai 重画了背景、角色和打击特效。" : "New <code>examples/shared/look.js</code> (procedural gradient sky + PMREM image-based lighting, matched fog, contact-shadow ground, key/rim/hemisphere lights, HDR post) and <code>examples/shared/lab.css</code> (shared panel styles), used by the example labs; still zero external assets, and the labs' comparison methods and measurement paths are unchanged. <code>Stage.setupEnvironment</code> now reads <code>sky.zenith</code>/<code>top</code>, <code>horizon</code>, <code>ground</code>, <code>glow</code> and <code>clouds</code> and uses the gradient as both background and image-based lighting; new <code>Stage.setPostProcess()</code>. <code>OpenWorldStage</code> bakes a procedural sky and environment map from the weather preset when no HDR sky is loaded. Fixed <code>VehiclePhysics</code> enabling <code>vertexColors</code> on models without a colour attribute, which rendered those parts black. The 2D examples boss-2d and command-reading-ai get redrawn backdrops, characters and hit effects."}</li>
@@ -2473,168 +2452,6 @@ for (let k = 1; k <= iterations; k++) {
           ])}
           <p>${L("实验页：两个假人对比有无 DAT 的披风（可切 planar / isotropic）；切割、摘除、撕裂果冻软体；VBD 扭转棒对比 Chebyshev 和 PAA。<a href=\"#/tutorials/nextgen-physics\">越级物理内核教程</a>里的零穿模披风也用 <code>VbdAccelerator</code>。", "Lab: two dummies compare capes with and without DAT (planar / isotropic); cut, excise and tear a jelly body; a twisted VBD bar compares Chebyshev and PAA. The zero-penetration cape in the <a href=\"#/tutorials/nextgen-physics\">Next-Gen Physics tutorial</a> also uses <code>VbdAccelerator</code>.")}</p>
           ${lab(11, "softbody")}
-        `;
-      },
-    },
-
-    "tutorials/fable-techniques": {
-      group: { zh: "Tutorials", en: "Tutorials" },
-      title: { zh: "Fable 5.2 作品引擎技术移植", en: "Engine Techniques from Fable 5.2 Works" },
-      keywords: "fable claude awesome-fable ik two-bone foot planting procedural gait spine deform worm dragon flow field navigation wfc wave function collapse chunk reveal floating origin fps weapon recoil aim assist attack magnet cutscene director shot list camera crane impact frame grade ink outline hatching kuwahara pixel art tilt shift nan guard dynamic resolution governor shader compile monitor warm-up synth audio lufs reverb karplus modal audioworklet engine sound rumble traffic lane graph signals aircraft lifting line wind thermals sakuga",
-      render(lang) {
-        const isZh = lang === "zh";
-        const L = (zh, en) => (isZh ? zh : en);
-        const table = (head, rows) => `<div class="table-wrap"><table class="doc-table">
-            <thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
-            <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>
-          </table></div>`;
-        const sep = L("、", ", ");
-        const repos = (list) => list.map((r) => `<a href="https://github.com/${r}" target="_blank" rel="noopener">${r.split("/")[1]}</a>`).join(sep);
-        const idea = (list) => ` · ${repos(list)}${L("（仅思路）", " (idea only)")}`;
-        const code = (names) => names.map((n) => `<code>${n}</code>`).join(" ");
-        const rows = [
-          [L("程序化动画", "Procedural animation"), code(["solveTwoBoneIK", "TwoBoneIK", "FootPlanter", "LegIKRig", "createGait", "sampleGait", "forEachFootfall"]), "3a/3d", repos(["Leonxlnx/unsung-vale", "Leonxlnx/walking-block"])],
-          [L("长体生物", "Long creatures"), code(["SpineTrail", "SpineTexture", "applySpineDeform", "deformPointCpu"]), "3a/3d", repos(["amirmushichge/worm-rider", "0xCodez/thousand-peaks"])],
-          [L("导航", "Navigation"), code(["FlowFieldNav"]), "3a/3d", repos(["Leonxlnx/valle-morta"])],
-          [L("程序化世界", "Procedural worlds"), code(["WfcChunkGen", "ChunkRevealScheduler", "FloatingOrigin"]), "3a/3d", repos(["xikhar/papertrails"])],
-          [L("第一人称与近战手感", "First-person and melee feel"), code(["WeaponFeel", "ViewModelRig", "AimAssist", "AttackMagnet"]), "3a/3d", repos(["wquguru/fable52-fps-repro"]) + idea(["op7418/guizang-game-skill", "Raynos/showcase-zone-clean-room"])],
-          [L("过场", "Cutscenes"), code(["CutsceneDirector", "cameraCrane", "cameraCloseUp", "CinematicGradePass"]), "3a/3d", repos(["anstapnever/blackout", "anstapnever/one-sweep", "Florencvv/kagami", "seeconever/ryu"]) + idea(["ChetasLua/crimson-loong"])],
-          [L("风格化后处理", "Stylized post"), code(["InkOutlinePass", "KuwaharaPass", "PixelArtPass", "TiltShiftPass", "NanGuardPass", "NormalDepthPass"]), "3a/3d", repos(["kevintngo/cinderwatch", "kevintngo/procedural-rpg", "yaoderek/littlecity.io", "coding-nanami/davinci-mechanics"]) + idea(["Leonxlnx/beautiful-wonderland", "cola5939/pixel-dioramas", "emollick/ai-portals"])],
-          [L("性能", "Performance"), code(["ResolutionGovernor", "ShaderCompileMonitor", "GpuTimerQuery", "Stage"]), "3a/core · 3a/3d", repos(["Leonxlnx/unsung-vale", "Leonxlnx/valle-morta", "kevintngo/procedural-rpg", "pixijs/open-games"]) + idea(["emollick/ai-portals"])],
-          [L("程序化音频", "Procedural audio"), code(["renderNoiseLoop", "renderModal", "generateReverbIR", "measureLufs", "SvfFilter", "EventScheduler", "playSynthVoice", "registerSynthWorklet"]), "3a/core", repos(["ChetasLua/the-last-good-pelican-fable-5.2", "kevintngo/procedural-rpg", "0xCodez/thousand-peaks", "lauramionel/cayley-flight-simulator"]) + idea(["ChetasLua/pelican-riding-a-bicycle", "emollick/ai-portals"])],
-          [L("输入", "Input"), code(["GamepadBridge.rumble", "setRumbleChannel"]), "3a/core", repos(["satyam-fp/race"]) + L("（仅思路）", " (idea only)")],
-          [L("载具与飞行", "Vehicles and flight"), code(["TrafficSystem", "LaneGraph", "SignalController", "PursuitRoles", "AircraftPhysics", "WindField"]), "3a/vehicle", repos(["mikenevermiss/midnight-grid", "noclipepe/red-clay-chase", "lauramionel/cayley-flight-simulator"]) + idea(["loktar00/llm-test-pages"])],
-          [L("2D 特效", "2D VFX"), code(["SakugaFx2D", "drawCelShape2D", "drawNoodleLimb2D"]), "3a/2d", repos(["finktheartist/sakuga-vfx", "finktheartist/rubber-hose-ui", "ChetasLua/godzilla-nights"])],
-        ];
-        return `
-          <h1>${L("Fable 5.2 作品引擎技术移植", "Engine Techniques from Fable 5.2 Works")}</h1>
-          <p class="lead">${L(
-            "<a href=\"https://github.com/fengyiqicoder/awesome-fable-5.2\" target=\"_blank\" rel=\"noopener\">awesome-fable-5.2</a> 收录的作品里，有 88 个公开了源码。这里是从中挑出、补进 3a.js 的引擎技术：全部按需启用，不改现有模块的默认行为，每个模块都有对照解析解或参考实现的测试。",
-            "Of the works collected in <a href=\"https://github.com/fengyiqicoder/awesome-fable-5.2\" target=\"_blank\" rel=\"noopener\">awesome-fable-5.2</a>, 88 publish their source. These are the engine techniques picked from them for 3a.js: every module is opt-in, existing defaults are unchanged, and each one is tested against an analytic solution or a reference implementation.",
-          )}</p>
-
-          <h2 id="license">${L("许可约定", "Licensing")}</h2>
-          <ul>
-            <li>${L("MIT / ISC / Apache 的作品：移植代码，文件头写明出处，版权行和许可全文在 <code>THIRD_PARTY_NOTICES.md</code>（随 npm 包发布）。", "MIT / ISC / Apache works: code is ported; each file header names its sources, and the copyright lines plus license text are in <code>THIRD_PARTY_NOTICES.md</code> (shipped with the npm package).")}</li>
-            <li>${L("无许可、GPL / AGPL、非商用（PolyForm NC、CC BY-NC-SA）的作品：只借思路，不复制代码、注释、标识符和特有常数，独立实现。", "Unlicensed, GPL / AGPL and non-commercial (PolyForm NC, CC BY-NC-SA) works: only the idea is used; no code, comments, identifiers or project-specific constants are copied.")}</li>
-          </ul>
-
-          <h2 id="modules">${L("模块一览", "Modules")}</h2>
-          ${table([L("领域", "Area"), L("API", "API"), L("包", "Bundle"), L("来源", "Sources")], rows)}
-
-          <h2 id="stylize-lab">${L("风格化后处理实验页", "Stylized post lab")}</h2>
-          <p>${L("墨线排线、各向异性 Kuwahara、像素化、移轴和 NaN 守卫都通过 <code>PostProcessStack.insertPass</code> 插进现有后处理链，可以叠加：", "Ink outlines and hatching, anisotropic Kuwahara, pixel art, tilt-shift and the NaN guard are inserted into the existing chain with <code>PostProcessStack.insertPass</code> and can be stacked:")}</p>
-          ${renderSandbox("./examples/stylize-lab-3d.html", "Stylize Lab · examples/stylize-lab-3d.html", lang)}
-          ${codeBlock("stylized post", `import { PostProcessStack, NormalDepthPass, NanGuardPass, InkOutlinePass, KuwaharaPass, PixelArtPass } from "3a/3d";
-
-const post = new PostProcessStack(renderer, scene, camera, { bloom: { strength: 0.4 } });
-const prepass = post.insertPass(new NormalDepthPass(scene, camera), { after: "scene" });
-post.insertPass(new NanGuardPass(), { before: "bloom" });
-post.insertPass(new InkOutlinePass({ prepass, hatch: 0.6 }), { before: "bloom" });
-post.insertPass(new KuwaharaPass({ radius: 4 }), { before: "output" });
-// pixel art works in display space: post.insertPass(new PixelArtPass({ pixelSize: 4 }), { after: "output" });
-stage.setPostProcess(post);`, lang)}
-
-          <h2 id="animation">${L("IK、步态与长体生物", "IK, gaits and long creatures")}</h2>
-          ${codeBlock("LegIKRig + ProceduralGait", `import { LegIKRig, createGait, fitGaitToSpeed, createGaitSample, sampleGait } from "3a/3d";
-
-// Feet stay pinned in the world and step to velocity-predicted targets; run after Animator.update().
-const legs = new LegIKRig({
-  body: hero.root,
-  legs: [
-    { upper: bones.thigh_l, lower: bones.calf_l, end: bones.foot_l, home: { x: 0.12, z: 0.05 } },
-    { upper: bones.thigh_r, lower: bones.calf_r, end: bones.foot_r, home: { x: -0.12, z: 0.05 } },
-  ],
-  heightAt: (x, z) => heightfield.sampleHeight(x, z),
-  onFootDown: (foot, x, y, z) => vfx.dust(x, y, z),
-});
-legs.update(dt);
-
-// Stateless multi-leg gait: a pure function of time, footfalls computed analytically.
-const gait = fitGaitToSpeed(createGait("hexapod", { stride: 0.6, lift: 0.25 }), 2.5, 1.1);
-const pose = sampleGait(t, gait, createGaitSample(gait.legCount)); // pose.offset / pose.lift per leg, pose.bodyY`, lang)}
-          ${codeBlock("SpineDeform", `import { SpineTrail, SpineTexture, applySpineDeform } from "3a/3d";
-
-const trail = new SpineTrail({ spacing: 0.5, count: 64 });
-const spineTex = new SpineTexture(64);
-applySpineDeform(wormMesh, spineTex, { axis: "z" }); // straight mesh modelled along +z, shadows included
-trail.reset(head.position, forward);
-// per frame:
-spineTex.update(trail.update(head.position));`, lang)}
-
-          <h2 id="world">${L("导航与程序化世界", "Navigation and procedural worlds")}</h2>
-          ${codeBlock("FlowFieldNav + WfcChunkGen", `import { FlowFieldNav, WfcChunkGen, createDemoWfcTileset, DEMO_WFC_CHANNELS, ChunkRevealScheduler } from "3a/3d";
-
-const nav = FlowFieldNav.fromCollisionWorld(collisionWorld, { cellSize: 1.5 });
-nav.update(player.position.x, player.position.z); // or beginUpdate() / addGoal() / step(maxNodes) across frames
-if (nav.sample(zombie.position.x, zombie.position.z, dir, true)) brain.locomote(dir, speed, "free", dt); // "target" = lock-on facing
-
-// Each chunk depends only on (seed, cx, cz); seams match whatever order chunks are generated in.
-const gen = new WfcChunkGen({ tileset: createDemoWfcTileset(), channels: DEMO_WFC_CHANNELS, chunkSize: 8, seed: 42 });
-const reveal = new ChunkRevealScheduler({ cellSize: 8, revealRadius: 6, onEnter: (cx, cz) => build(gen.generate(cx, cz)) });
-reveal.update(dt, player.position.x, player.position.z, heading.x, heading.z);`, lang)}
-
-          <h2 id="cutscene">${L("过场导演与冲击帧", "Cutscene director and impact frames")}</h2>
-          ${codeBlock("CutsceneDirector + CinematicGradePass", `import { CutsceneDirector, CinematicGradePass, cameraCrane, cameraOrbit } from "3a/3d";
-
-const director = new CutsceneDirector({
-  shots: [
-    { id: "reveal", duration: 3, camera: cameraCrane({ keys: [[0, 0, 2, 12], [3, 4, 6, 8]], look: boss.position }) },
-    { id: "roar", duration: 2, blendIn: 0.4, camera: cameraOrbit({ center: boss.position, radius: 7, yawTo: 1.2 }), grade: { split: 0.4 } },
-  ],
-  impacts: [{ t: 3.6, kind: "negative", frames: 3 }],
-  cues: { roar: 3.5 },
-  onCue: (cue) => audio.play(cue.id),
-});
-const grade = post.insertPass(new CinematicGradePass(), { before: "output" });
-director.begin({ camera });
-// per frame (evaluate(t) is a pure function of film time, so scrubbing and reverse play are safe):
-grade.setGrade(director.update(dt).grade).update(dt);
-director.apply(camera);
-// in gameplay: grade.hit({ strength: 1, ring: true, impact: "ink" });`, lang)}
-
-          <h2 id="performance">${L("动态分辨率与零编译预热", "Dynamic resolution and zero-compile warm-up")}</h2>
-          ${codeBlock("Stage governor + ShaderCompileMonitor", `import { Stage } from "3a/3d";
-import { ShaderCompileMonitor } from "3a/core";
-
-const stage = new Stage(container, { governor: { targetFps: 60, minScale: 0.6 } });
-const monitor = new ShaderCompileMonitor(stage.renderer);
-await stage.warmUp({ settleFrames: 3, textureBytesPerFrame: 8 << 20, compileMonitor: monitor });
-const checkpoint = monitor.checkpoint();
-// ... play, calling monitor.markFrame() once per frame ...
-monitor.assertNoCompilesSince(checkpoint, "gameplay"); // QA: throws with frame numbers and material labels`, lang)}
-
-          <h2 id="audio">${L("程序化音频与震动", "Procedural audio and rumble")}</h2>
-          ${codeBlock("SynthAudio + SynthWorklet", `import { registerSynthWorklet, generateReverbIR, createConvolverFromIR, playSynthVoice, renderModal, MODAL_PRESETS } from "3a/core";
-
-const engine = await registerSynthWorklet(ctx, { processorOptions: { cylinders: 4 } });
-engine.connect(ctx.destination);
-engine.parameters.get("rpm").value = vehicle.rpm; // also load / throttle / airspeed
-
-const hall = createConvolverFromIR(ctx, generateReverbIR({ sampleRate: ctx.sampleRate, rt60: 1.8 }));
-hall.connect(ctx.destination);
-playSynthVoice(ctx, { kind: "noise", cutoff: 4000, cutoffTo: 400, decay: 0.25, destination: hall });
-const bell = renderModal({ partials: MODAL_PRESETS.bell, fundamental: 440, seconds: 3, sampleRate: ctx.sampleRate });
-
-gamepad.rumble("impact"); // presets: impact, hit, land, shot, explosion, kerb, gravel
-gamepad.setRumbleChannel("slip", slip * 0.3, slip * 0.6);`, lang)}
-
-          <h2 id="vehicles">${L("交通与飞行", "Traffic and flight")}</h2>
-          ${codeBlock("TrafficSystem + AircraftPhysics", `import { LaneGraph, TrafficSystem, AircraftPhysics, AIRCRAFT_PRESETS, WindField, createFlightEnvironment } from "3a/vehicle";
-
-const traffic = new TrafficSystem({ graph: LaneGraph.grid({ cols: 4, rows: 4, spacing: 60 }), seed: 1, maxCars: 64 });
-traffic.spawnRandom(40);
-traffic.step(dt);
-carMesh.count = traffic.writeInstanceMatrices(carMesh.instanceMatrix.array);
-carMesh.instanceMatrix.needsUpdate = true;
-
-const wind = new WindField({ seed: 7, thermals: [{ x: 300, z: -200, radius: 120, strength: 3 }], ridgeLift: true, heightAt });
-const glider = new AircraftPhysics(AIRCRAFT_PRESETS.sailplane, createFlightEnvironment({ wind, ground: heightfield }));
-glider.reset({ position: { x: 0, y: 600, z: 0 }, speed: 28 });
-const out = glider.step(dt, { pitch: stickY, roll: stickX, yaw: pedals }); // out.alpha, out.airspeed, out.stalled ...`, lang)}
-
-          <h2 id="tests">${L("测试", "Tests")}</h2>
-          <p>${L("<code>bun run test:fable</code> 跑全部 13 个测试文件。Windows 上 playwright 不能从 Bun 驱动 Chrome，GPU 段会打印 SKIP，要用 Node 跑同一个文件，比如 <code>node tests/test-stylize-passes.mjs</code>。", "<code>bun run test:fable</code> runs all 13 test files. On Windows Playwright cannot drive Chrome from Bun, so the GPU sections print SKIP; run the same file with Node, for example <code>node tests/test-stylize-passes.mjs</code>.")}</p>
         `;
       },
     },
