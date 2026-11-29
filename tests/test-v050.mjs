@@ -58,6 +58,7 @@ import {
 } from "../packages/hud/index.js";
 import {
   Platformer2DController,
+  DashFSM2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -536,6 +537,29 @@ async function testPlatformerAndAudio2D() {
   hero.respawnAtSafePoint();
   assert.equal(hero.x, 120);
   assert.equal(hero.y, 0);
+
+  // DashFSM2D: ground/air/down velocity, partial final step and cancel.
+  const dash = new DashFSM2D({ groundDuration: 0.1, airDuration: 0.02, downDuration: 0.25, groundSpeed: 1000, downSpeed: 1500 });
+  let dashState = dash.trigger("ground", 1);
+  assert.equal(dashState.vx, 1000);
+  assert.equal(dashState.vy, 0);
+  dashState = dash.update(0.05);
+  assert.equal(dashState.active, true);
+  assert.equal(dashState.timer, 0.05);
+  assert.equal(dashState.step, 0.05);
+  dashState = dash.update(0.1);
+  assert.equal(dashState.active, false);
+  assert.equal(dashState.finished, true);
+  assert.equal(dashState.step, 0.05);
+  dash.trigger("air", -1);
+  dashState = dash.update(0.02);
+  assert.equal(dashState.finished, true);
+  dash.trigger("down", 1);
+  dashState = dash.update(0.01);
+  assert.equal(dashState.vx, 0);
+  assert.equal(dashState.vy, 1500);
+  dash.cancel();
+  assert.equal(dash.active, false);
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];

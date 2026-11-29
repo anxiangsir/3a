@@ -15,6 +15,7 @@ export class ClipVoice { [key: string]: any; constructor(...args: any[]); }
 export class SynthAudioBus { [key: string]: any; constructor(opts?: Record<string, any>); }
 
 export class Platformer2DController { [key: string]: any; constructor(opts?: Record<string, any>); }
+export class DashFSM2D { [key: string]: any; constructor(opts?: Record<string, any>); }
 export class SpriteAnim2D { [key: string]: any; constructor(clips?: Record<string, any>); }
 export class SpriteVfxPool2D { [key: string]: any; constructor(); }
 export class Camera2DFx { [key: string]: any; constructor(opts?: Record<string, any>); }
