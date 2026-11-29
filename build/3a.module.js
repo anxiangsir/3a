@@ -73525,6 +73525,86 @@ class Platformer2DController {
     }
     return this.snapshot();
   }
+  resolve(dt, {
+    floorY = 0,
+    solidAt = () => true,
+    wallLeft = -Infinity,
+    wallRight = Infinity,
+    ceilingY = -Infinity,
+    ceilingAt = null,
+    stepCeiling = false,
+    cutsceneGravity = false,
+    halfW = this.halfW,
+    height = this.height
+  } = {}) {
+    const safeDt = Math.max(0, dt);
+    const prevX = this.x;
+    const prevY = this.y;
+    const prevVy = this.vy;
+    const wasOnGround = this.onGround;
+    this.x += this.vx * safeDt;
+    this.y += this.vy * safeDt;
+    let hitWall = 0;
+    if (this.x - halfW < wallLeft) {
+      this.x = wallLeft + halfW;
+      if (this.vx < 0)
+        this.vx = 0;
+      hitWall = -1;
+    } else if (this.x + halfW > wallRight) {
+      this.x = wallRight - halfW;
+      if (this.vx > 0)
+        this.vx = 0;
+      hitWall = 1;
+    }
+    let hitCeiling = false;
+    if (!cutsceneGravity) {
+      let ceiling = ceilingAt ? ceilingAt(this.x) : ceilingY;
+      if (stepCeiling && ceilingAt && this.y < ceiling) {
+        if (prevY < ceiling && this.x !== prevX) {
+          this.x = prevX;
+          this.vx = 0;
+          ceiling = ceilingAt(this.x);
+        }
+        if (this.y < ceiling) {
+          this.y = ceiling;
+          if (this.vy < 0)
+            this.vy = 0;
+          hitCeiling = true;
+        }
+      } else if (this.y < ceiling) {
+        this.y = ceiling;
+        if (this.vy < 0)
+          this.vy = 0;
+        hitCeiling = true;
+      }
+    }
+    const overSolid = solidAt(this.x) || solidAt(this.x - halfW * 0.6) || solidAt(this.x + halfW * 0.6);
+    let landed = false;
+    if (overSolid && this.vy >= 0 && prevY <= floorY + 4 && this.y >= floorY) {
+      this.y = floorY;
+      this.vy = 0;
+      landed = !wasOnGround;
+      this.onGround = true;
+      this.coyoteTimer = this.coyoteDuration;
+      this.airJumpsLeft = this.maxAirJumps;
+      this.airDashAvailable = true;
+      if (landed)
+        this.events?.emit("platformer:land", { x: this.x, y: this.y });
+    } else {
+      this.onGround = false;
+    }
+    this.onWall = hitWall;
+    return {
+      ...this.snapshot(),
+      landed,
+      wasOnGround,
+      prevX,
+      prevY,
+      prevVy,
+      hitWall,
+      hitCeiling
+    };
+  }
   getBodyRect() {
     return {
       cx: this.x,

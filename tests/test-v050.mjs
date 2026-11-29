@@ -544,6 +544,30 @@ async function testPlatformerAndAudio2D() {
   assert.equal(hero.x, 120);
   assert.equal(hero.y, 0);
 
+  // Platformer2DController.resolve(): integrate + floor/wall/ceiling without input/gravity.
+  const resolver = new Platformer2DController({ x: 100, y: 0, halfW: 10, height: 20 });
+  resolver.vy = 100;
+  let resolved = resolver.resolve(0.1, { floorY: 0, solidAt: () => true, wallLeft: 0, wallRight: 200 });
+  assert.equal(resolver.y, 0);
+  assert.equal(resolver.vy, 0);
+  assert.equal(resolved.landed, true);
+  resolver.x = 190;
+  resolver.vx = 100;
+  resolver.vy = 0;
+  resolver.onGround = true;
+  resolved = resolver.resolve(0.2, { floorY: 0, solidAt: () => true, wallLeft: 0, wallRight: 200 });
+  assert.equal(resolver.x, 190);
+  assert.equal(resolver.vx, 0);
+  assert.equal(resolved.hitWall, 1);
+  resolver.x = 100;
+  resolver.y = 5;
+  resolver.vy = -100;
+  resolver.vx = 0;
+  resolved = resolver.resolve(0.1, { floorY: 0, ceilingY: 10, solidAt: () => true });
+  assert.equal(resolver.y, 10);
+  assert.equal(resolver.vy, 0);
+  assert.equal(resolved.hitCeiling, true);
+
   // DashFSM2D: ground/air/down velocity, partial final step and cancel.
   const dash = new DashFSM2D({ groundDuration: 0.1, airDuration: 0.02, downDuration: 0.25, groundSpeed: 1000, downSpeed: 1500 });
   let dashState = dash.trigger("ground", 1);
