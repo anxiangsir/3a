@@ -63,6 +63,7 @@ const GAMES = [
     liveUrl: "https://www.anxiangsir.com/wukong-tiger-engine/",
     embedUrl: "https://www.anxiangsir.com/wukong-tiger-engine/?quality=low",
     repoUrl: "https://github.com/anxiangsir/wukong-tiger-engine",
+    repoPublic: true,
     pkgs: ["3a/core", "3a/3d", "3a/coach"],
     zh: {
       name: "黑神话：悟空 · 虎先锋 (卧虎寺)",
@@ -116,6 +117,7 @@ const coach = new CoachEngine({
     liveUrl: "https://www.anxiangsir.com/wukong-yanhu/",
     embedUrl: "https://www.anxiangsir.com/wukong-yanhu/",
     repoUrl: "https://github.com/anxiangsir/wukong-yanhu",
+    repoPublic: true,
     pkgs: ["3a/core", "3a/3d", "3a/coach"],
     zh: {
       name: "黑神话：悟空 · 寅虎 (如意画轴)",
@@ -256,6 +258,7 @@ world.start();`,
     liveUrl: "https://www.anxiangsir.com/silksong-beastfly-rebuild/",
     embedUrl: "https://www.anxiangsir.com/silksong-beastfly-rebuild/",
     repoUrl: "https://github.com/anxiangsir/silksong-beastfly-rebuild",
+    repoPublic: true,
     pkgs: ["3a/2d", "3a/coach"],
     zh: {
       name: "空洞骑士：丝之歌",
@@ -644,7 +647,7 @@ function renderEmbeddedGameHub(lang, initialId = GAMES[0].id) {
         <button class="btn-secondary" data-reload-frame type="button">${t.reload}</button>
         <button class="btn-secondary" data-fullscreen-frame type="button">${t.fullscreen}</button>
         <a class="btn-primary" id="hub-live" href="${cur.liveUrl}" target="_blank" rel="noopener">${t.openNew}</a>
-        <a class="btn-secondary" id="hub-repo" href="${cur.repoUrl}" target="_blank" rel="noopener">${t.repo}</a>
+        <a class="btn-secondary" id="hub-repo" href="${cur.repoUrl}" target="_blank" rel="noopener"${cur.repoPublic ? "" : ' style="display:none"'}>${t.repo}</a>
       </div>
     </div>
     <div class="media-viewport" id="hub-viewport" style="background:#0d0f12 url('${cur.poster}') center/cover no-repeat">
@@ -2676,7 +2679,7 @@ const out = glider.step(dt, { pitch: stickY, roll: stickX, yaw: pedals }); // ou
                 <button class="btn-secondary" data-reload-frame type="button">${t.reload}</button>
                 <button class="btn-secondary" data-fullscreen-frame type="button">${t.fullscreen}</button>
                 <a class="btn-primary" href="${g.liveUrl}" target="_blank" rel="noopener">${t.openNew}</a>
-                <a class="btn-secondary" href="${g.repoUrl}" target="_blank" rel="noopener">${t.repo}</a>
+                ${g.repoPublic ? `<a class="btn-secondary" href="${g.repoUrl}" target="_blank" rel="noopener">${t.repo}</a>` : ""}
               </div>
             </div>
             <div class="media-viewport" style="background:#0d0f12 url('${g.poster}') center/cover no-repeat">
@@ -3013,7 +3016,10 @@ function wireArticleInteractions() {
       }
       if (titleEl) titleEl.textContent = info.name;
       if (liveEl) liveEl.href = g.liveUrl;
-      if (repoEl) repoEl.href = g.repoUrl;
+      if (repoEl) {
+        repoEl.href = g.repoUrl;
+        repoEl.style.display = g.repoPublic ? "" : "none";
+      }
       for (const tab of hub.querySelectorAll(".stage-tab")) {
         tab.classList.toggle("active", tab.dataset.hubSelect === id);
       }
