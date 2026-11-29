@@ -61,6 +61,7 @@ import {
   DashFSM2D,
   AirSprintFSM2D,
   GroundSprintFSM2D,
+  WallSlideFSM2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -706,11 +707,38 @@ async function testPlatformerAndAudio2D() {
   assert.equal(groundEnd.kind, "normal");
 
   groundHost.input.held = (code) => code === "KeyC";
+  groundHost.input.held = (code) => code === "KeyC";
   ground.start(1344, 0, 0.4);
   groundAttackQueued = true;
   ground.update(0.01);
   assert.equal(ground.state.phase, "attack");
   ground.cancel();
+
+  // WallSlideFSM2D: stick, slide, wall jump lock and leave.
+  const wall = new WallSlideFSM2D({
+    stickTime: 0.15, slideGravity: 1152, maxFallSpeed: 1500,
+    wallJumpSpeed: 1200, lockTime: 0.3, walkSpeed: 576,
+  });
+  wall.contact(1);
+  assert.equal(wall.onWall, 1);
+  assert.equal(wall.stickTimer, 0.15);
+  let wallState = wall.update(0.05, { vy: 100, onGround: false });
+  assert.equal(wallState.vy, 0);
+  assert.ok(Math.abs(wallState.stickTimer - 0.1) < 1e-9);
+  wallState = wall.update(0.2, { vy: 100, onGround: false });
+  assert.equal(wallState.vy, 0);
+  assert.equal(wallState.stickTimer, 0);
+  wallState = wall.update(0.1, { vy: 100, onGround: false });
+  assert.ok(wallState.vy > 0);
+  assert.equal(wall.jump(), true);
+  assert.equal(wall.jumpDir, -1);
+  assert.equal(wall.jumpTimer, 0.3);
+  assert.equal(Math.round(wall.jumpVx()), -1200);
+  wallState = wall.update(0.1, { vy: 0, onGround: false });
+  assert.ok(Math.abs(wallState.jumpTimer - 0.2) < 1e-9);
+  assert.equal(Math.round(wall.jumpVx()), -992);
+  wall.leave();
+  assert.equal(wall.onWall, 0);
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];

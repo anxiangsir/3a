@@ -1511,6 +1511,88 @@ class GroundSprintFSM2D {
     return true;
   }
 }
+// packages/fsm-2d/platformer/wall-slide-fsm-2d.js
+class WallSlideFSM2D {
+  constructor({
+    stickTime = 0.15,
+    slideGravity = 24 * 48,
+    maxFallSpeed = 1500,
+    wallJumpSpeed = 25 * 48,
+    lockTime = 15 / 50,
+    walkSpeed = 12 * 48
+  } = {}) {
+    this.stickTime = stickTime;
+    this.slideGravity = slideGravity;
+    this.maxFallSpeed = maxFallSpeed;
+    this.wallJumpSpeed = wallJumpSpeed;
+    this.lockTime = lockTime;
+    this.walkSpeed = walkSpeed;
+    this.onWall = 0;
+    this.stickTimer = 0;
+    this.jumpTimer = 0;
+    this.jumpDir = 0;
+    this.jumpTargetSpeed = walkSpeed;
+  }
+  get wallSliding() {
+    return this.onWall !== 0 && this.stickTimer <= 0;
+  }
+  contact(dir) {
+    if (!dir) {
+      this.onWall = 0;
+      this.stickTimer = 0;
+      return;
+    }
+    if (this.onWall === 0)
+      this.stickTimer = this.stickTime;
+    this.onWall = dir;
+  }
+  leave() {
+    this.onWall = 0;
+    this.stickTimer = 0;
+  }
+  reset() {
+    this.onWall = 0;
+    this.stickTimer = 0;
+    this.jumpTimer = 0;
+    this.jumpDir = 0;
+    this.jumpTargetSpeed = this.walkSpeed;
+  }
+  update(dt, { vy = 0, onGround = true } = {}) {
+    if (this.jumpTimer > 0)
+      this.jumpTimer = Math.max(0, this.jumpTimer - dt);
+    if (onGround) {
+      this.stickTimer = 0;
+      return { onWall: this.onWall, stickTimer: this.stickTimer, jumpTimer: this.jumpTimer, vy };
+    }
+    if (this.onWall !== 0 && vy >= 0) {
+      if (this.stickTimer > 0) {
+        this.stickTimer = Math.max(0, this.stickTimer - dt);
+        vy = 0;
+      } else {
+        vy = Math.min(vy + this.slideGravity * dt, this.maxFallSpeed);
+      }
+    }
+    return { onWall: this.onWall, stickTimer: this.stickTimer, jumpTimer: this.jumpTimer, vy };
+  }
+  jump() {
+    if (this.onWall === 0)
+      return false;
+    this.jumpDir = -this.onWall;
+    this.jumpTimer = this.lockTime;
+    this.jumpTargetSpeed = this.walkSpeed;
+    this.stickTimer = 0;
+    return true;
+  }
+  cancelJump() {
+    this.jumpTimer = 0;
+  }
+  jumpVx() {
+    if (this.jumpTimer <= 0)
+      return 0;
+    const ratio = this.jumpTimer / this.lockTime;
+    return this.jumpDir * (this.jumpTargetSpeed + (this.wallJumpSpeed - this.jumpTargetSpeed) * ratio);
+  }
+}
 // packages/fsm-2d/platformer/sprite-fx-2d.js
 function pointInPolygon2D(px, py, poly) {
   let inside = false;
@@ -3451,6 +3533,7 @@ export {
   drawCelShape as drawCelShape2D,
   beat as beat2D,
   applyLayeredDamage,
+  WallSlideFSM2D,
   VectorProjectile2DSystem,
   SynthAudioBus,
   SpriteVfxPool2D,
