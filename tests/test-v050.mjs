@@ -64,6 +64,7 @@ import {
   WallSlideFSM2D,
   ChargeSlashFSM2D,
   AirMoveFSM2D,
+  ProjectileRegistry2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -846,6 +847,29 @@ async function testPlatformerAndAudio2D() {
   assert.equal(airHornet.shuttlecock, null);
   assert.equal(paused.paused, true);
   assert.equal(airHornet.extraAirVx, 300);
+
+  // ProjectileRegistry2D: array-compatible push/index/splice plus kind/fallback dispatch.
+  const registry = new ProjectileRegistry2D();
+  const seen = [];
+  let drawn = 0;
+  registry.register("arrow", {
+    update: (p, dt) => { seen.push("arrow:" + p.x); p.x += 10 * dt; return p.x > 20; },
+    draw: () => { drawn++; },
+  });
+  registry.setFallback((p) => { seen.push("fallback:" + p.type); return false; });
+  registry.push({ type: "arrow", x: 0 });
+  registry.push({ type: "boss_shot", x: 0 });
+  assert.equal(registry.length, 2);
+  assert.equal(registry[0].type, "arrow");
+  registry.update(0.1);
+  assert.equal(registry.length, 2);
+  registry.update(2.1);
+  assert.equal(registry.length, 1);
+  assert.deepEqual(seen.slice(0, 2), ["fallback:boss_shot", "arrow:0"]);
+  registry.draw({}, () => { drawn++; });
+  assert.equal(drawn, 1);
+  registry.splice(0, registry.length);
+  assert.equal(registry.length, 0);
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];

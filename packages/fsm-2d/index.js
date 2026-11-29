@@ -12,6 +12,7 @@ export { GroundSprintFSM2D } from "./platformer/ground-sprint-fsm-2d.js";
 export { WallSlideFSM2D } from "./platformer/wall-slide-fsm-2d.js";
 export { ChargeSlashFSM2D } from "./platformer/charge-slash-fsm-2d.js";
 export { AirMoveFSM2D } from "./platformer/air-move-fsm-2d.js";
+export { ProjectileRegistry2D } from "./platformer/projectile-registry-2d.js";
 export {
   SpriteAnim2D,
   SpriteVfxPool2D,

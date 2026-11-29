@@ -74472,6 +74472,45 @@ class AirMoveFSM2D {
     return !!dashHeld;
   }
 }
+// packages/fsm-2d/platformer/projectile-registry-2d.js
+class ProjectileRegistry2D extends Array {
+  constructor() {
+    super();
+    this.kinds = new Map;
+    this.fallback = null;
+  }
+  register(type, handler) {
+    this.kinds.set(type, handler || {});
+    return this;
+  }
+  setFallback(fn) {
+    this.fallback = fn;
+    return this;
+  }
+  spawn(type, opts = {}) {
+    const p = { type, ...opts };
+    this.push(p);
+    return p;
+  }
+  update(dt, ctx = {}) {
+    for (let i2 = this.length - 1;i2 >= 0; i2--) {
+      const p = this[i2];
+      const handler = this.kinds.get(p.type);
+      const done = (handler?.update ?? this.fallback)?.(p, dt, ctx);
+      if (done || p.dead)
+        this.splice(i2, 1);
+    }
+    return this.length;
+  }
+  draw(ctx, fallback = null) {
+    for (let i2 = 0;i2 < this.length; i2++) {
+      const p = this[i2];
+      const handler = this.kinds.get(p.type);
+      const painter = handler?.draw ?? fallback;
+      painter?.(p, ctx);
+    }
+  }
+}
 // packages/fsm-2d/platformer/sprite-fx-2d.js
 function pointInPolygon2D(px, py, poly) {
   let inside = false;
@@ -76741,6 +76780,7 @@ export {
   RESTIR_COMMON_GLSL,
   RADIANCE_CACHE_SH_GLSL,
   ProjectileSystem,
+  ProjectileRegistry2D,
   Projectile2DSystem,
   ProceduralArenaBuilder,
   PostProcessStack,
