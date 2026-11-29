@@ -59,6 +59,7 @@ import {
 import {
   Platformer2DController,
   DashFSM2D,
+  AirSprintFSM2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -560,6 +561,66 @@ async function testPlatformerAndAudio2D() {
   assert.equal(dashState.vy, 1500);
   dash.cancel();
   assert.equal(dash.active, false);
+
+  // AirSprintFSM2D with a mock Silksong host: start -> loop -> end, attack and restart.
+  let airEnd = null;
+  let airAttacks = 0;
+  let attackQueued = false;
+  const airHost = {
+    hornet: {
+      vx: 500, vy: 0, facing: 1, gliding: false, gravityScale: 1, onWall: 0,
+      dashAnimTimer: 0, extraAirVx: 0, exitAnim: null, attackCooldown: 0,
+    },
+    input: { held: (code) => code === "KeyC" },
+    terrainBelow: () => false,
+    onClip: () => {},
+    onEnd: (extraVx) => { airEnd = extraVx; },
+    consumeAttack: () => { const q = attackQueued; attackQueued = false; return q; },
+    queueJump: () => {},
+    heroDash: () => {},
+    heroJumpPressed: () => {},
+    performAttack: () => { airAttacks++; },
+    startGroundSprint: () => {},
+    setExitAnimToIdle: () => {},
+    wallAt: () => 0,
+  };
+  const air = new AirSprintFSM2D(airHost, {
+    speed: 576, accelStep: 52.8, duration: 0.235, clipTime: 4 / 17,
+    fallClampFrom: 480, fallClampTo: 1440, fallClampTime: 1, attackCooldown: 0.1,
+    gravity: 2100, maxFallSpeed: 1500,
+  });
+  air.start({ target: 576 });
+  assert.equal(air.state.phase, "start");
+  assert.equal(air.state.clip, "sprint_air");
+  assert.equal(airHost.hornet.airSprint, air.state);
+  air.update(0.1);
+  assert.equal(air.state.phase, "start");
+  assert.ok(airHost.hornet.vx > 500);
+  air.update(0.2);
+  assert.equal(air.state.phase, "loop");
+  assert.equal(air.state.clip, "sprint_air_loop");
+  airHost.input.held = () => false;
+  air.update(0.01);
+  assert.equal(air.active, false);
+  assert.equal(airEnd, 0);
+
+  air.start({ target: 576 });
+  airHost.input.held = () => true;
+  air.state.attackCooldown = 0;
+  attackQueued = true;
+  air.update(0.01);
+  assert.equal(airAttacks, 1);
+  assert.equal(air.active, false);
+
+  air.start({ target: 576 });
+  airHost.hornet.dashCooldown = 1;
+  air.dashPressed();
+  assert.equal(air.state.phase, "restart");
+  air.update(0.01);
+  assert.equal(air.state.phase, "restart");
+  air.update(0.01);
+  assert.equal(air.state.phase, "start");
+  air.cancel();
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];

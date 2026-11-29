@@ -7,6 +7,7 @@ export { ClipVoice } from "./audio/clip-voice.js";
 export { SynthAudioBus } from "./audio/synth-audio-bus.js";
 export { Platformer2DController } from "./platformer/platformer-2d.js";
 export { DashFSM2D } from "./platformer/dash-fsm-2d.js";
+export { AirSprintFSM2D } from "./platformer/air-sprint-fsm-2d.js";
 export {
   SpriteAnim2D,
   SpriteVfxPool2D,
