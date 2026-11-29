@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js 3A Lighting & PostFX Lab — Volumetric God Rays, Wet Stone, GTAO, HDR Bloom & 3D LUT</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .panel { width: 274px; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 11px; }
+  .btn {
+    appearance: none; border: 1px solid rgba(255,255,255,0.15); background: rgba(255,255,255,0.06);
+    color: #e2e8f0; border-radius: 6px; padding: 7px 8px; font: 600 11.5px/1.3 var(--lab-font);
+    cursor: pointer; transition: all 0.15s;
+  }
+  .btn:hover { border-color: var(--lab-accent); }
+  .btn.active { background: var(--lab-accent); border-color: var(--lab-accent); color: #091005; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; margin-bottom: 9px; color: #e2e8f0; }
+  @media (max-width: 680px), (max-height: 440px) {
+    .sec-title, .row, .toggle-row { display: none; }
+    .panel { padding: 5px 6px; border-radius: 7px; }
+    .seg { grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 0; }
+    .btn { padding: 5px 4px; font-size: 10px; white-space: nowrap; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>3A 电影光影圣殿 · 体积丁达尔神光 + 湿石反射 + 3D LUT</h1>
+  <p>Volumetric God Rays · Wet PBR Roughness · GTAO · HDR Bloom · 16³ 3D LUT · Dust Motes</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Cinematic Mood &amp; 3D LUT Presets</div>
+  <div class="seg" id="mood-btns">
+    <button class="btn active" data-mood="gold" type="button">黄金圣殿</button>
+    <button class="btn" data-mood="cyber" type="button">赛博霓虹</button>
+    <button class="btn" data-mood="crimson" type="button">猩红血月</button>
+    <button class="btn" data-mood="aurora" type="button">寒霜极光</button>
+  </div>
+
+  <div class="toggle-row">
+    <span>GTAO 接触阴影</span>
+    <button class="btn active" id="b-gtao" type="button">开</button>
+  </div>
+  <div class="row">
+    <div class="row-head"><span>体积丁达尔神光 (God Rays)</span><span id="v-rays">0.24</span></div>
+    <input id="s-rays" type="range" min="0" max="0.8" step="0.02" value="0.24">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>HDR 选择性泛光 (Bloom)</span><span id="v-bloom">0.54</span></div>
+    <input id="s-bloom" type="range" min="0" max="1.6" step="0.02" value="0.54">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>3D LUT 调色强度</span><span id="v-lut">0.92</span></div>
+    <input id="s-lut" type="range" min="0" max="1.0" step="0.02" value="0.92">
+  </div>
+</div>
+
+<div class="hint"><b>拖拽鼠标</b> 观察积水湿石倒影、体积丁达尔光束、空气浮尘与金属球 fBm 云海反射</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { PostProcessStack, bakeGradientSkyTexture, createLut3DTexture, FlipbookPool } from "3a/3d";
+
+// 1. Procedural Wet-Stone Puddle Albedo + Roughness Maps (Rain-slicked temple floor!)
+function makeWetStoneMaps() {
+  const N = 256;
+  const cAlb = document.createElement("canvas"); cAlb.width = cAlb.height = N;
+  const cRgh = document.createElement("canvas"); cRgh.width = cRgh.height = N;
+  const aCtx = cAlb.getContext("2d");
+  const rCtx = cRgh.getContext("2d");
+
+  aCtx.fillStyle = "#2b2f38"; aCtx.fillRect(0, 0, N, N);
+  rCtx.fillStyle = "#b8b8b8"; rCtx.fillRect(0, 0, N, N); // matte stone default
+
+  // Carved flagstones grid
+  const step = 32;
+  for (let gy = 0; gy < N; gy += step) {
+    for (let gx = 0; gx < N; gx += step) {
+      const jitter = ((gx * 13 + gy * 31) % 18) - 9;
+      const v = 38 + jitter;
+      aCtx.fillStyle = `rgb(${v},${v + 2},${v + 7})`;
+      aCtx.fillRect(gx + 2, gy + 2, step - 4, step - 4);
+      const rv = 155 + (jitter * 3);
+      rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+      rCtx.fillRect(gx + 2, gy + 2, step - 4, step - 4);
+    }
+  }
+  // Organic noise-shaped rain puddles (zero circular artifacts!)
+  const aImg = aCtx.getImageData(0, 0, N, N);
+  const rImg = rCtx.getImageData(0, 0, N, N);
+  const ad = aImg.data, rd = rImg.data;
+  const fbm2 = (x, y) => {
+    let v = 0, amp = 0.5, f = 1;
+    for (let o = 0; o < 4; o++) {
+      v += amp * (0.5 + 0.5 * Math.sin(x * f + Math.cos(y * f * 1.13 + o * 2.1)) * Math.cos(y * f * 0.91 - Math.sin(x * f * 0.77)));
+      amp *= 0.5; f *= 2.05;
+    }
+    return v;
+  };
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const n = fbm2((x / N) * Math.PI * 4, (y / N) * Math.PI * 4);
+      const puddle = Math.max(0, Math.min(1, (n - 0.56) * 5.5));
+      if (puddle > 0.01) {
+        const idx = (y * N + x) * 4;
+        const dark = 1 - puddle * 0.55;
+        ad[idx] *= dark; ad[idx + 1] *= dark; ad[idx + 2] *= dark;
+        const rv = Math.round(rd[idx] * (1 - puddle) + 12 * puddle);
+        rd[idx] = rd[idx + 1] = rd[idx + 2] = rv;
+      }
+    }
+  }
+  aCtx.putImageData(aImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(cAlb);
+  const rough = new THREE.CanvasTexture(cRgh);
+  for (const t of [map, rough]) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3, 3);
+  }
+  map.colorSpace = THREE.SRGBColorSpace;
+  return { map, rough };
+}
+
+function makeDustTex() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const ctx = c.getContext("2d");
+  const rg = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+  rg.addColorStop(0, "rgba(255,255,255,1)");
+  rg.addColorStop(0.4, "rgba(255,255,255,0.5)");
+  rg.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = rg;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function buildLut(fn, size = 16) {
+  const bytes = new Uint8Array(size * size * size * 4);
+  let p = 0;
+  for (let b = 0; b < size; b++) {
+    for (let g = 0; g < size; g++) {
+      for (let r = 0; r < size; r++) {
+        const [nr, ng, nb] = fn(r / 15, g / 15, b / 15);
+        bytes[p++] = Math.round(Math.min(1, Math.max(0, nr)) * 255);
+        bytes[p++] = Math.round(Math.min(1, Math.max(0, ng)) * 255);
+        bytes[p++] = Math.round(Math.min(1, Math.max(0, nb)) * 255);
+        bytes[p++] = 255;
+      }
+    }
+  }
+  return createLut3DTexture(bytes, size);
+}
+
+const MOODS = {
+  gold: {
+    sky: { zenith: 0x102242, horizon: 0xd98e54, ground: 0x161214, intensity: 1.05, glow: { color: 0xffbc68, intensity: 1.05, height: 0.22 }, clouds: { coverage: 0.58, color: 0xf2cfa6, scale: 1.2, seed: 2.4 } },
+    sun: 0xffd79a, sunInt: 3.1, fog: 0x1c1718,
+    ray: [1.3, 0.88, 0.42], hdrA: [4.6, 1.9, 0.4], hdrB: [0.6, 2.8, 4.2],
+    lut: buildLut((r, g, b) => {
+      const l = 0.21 * r + 0.72 * g + 0.07 * b;
+      return [r * (0.94 + 0.22 * l), g * 0.99, b * (0.88 + 0.24 * (1 - l)) + 0.02 * (1 - l)];
+    }),
+  },
+  cyber: {
+    sky: { zenith: 0x050614, horizon: 0x261248, ground: 0x05050a, intensity: 1.0, glow: { color: 0xd946ef, intensity: 0.9, height: 0.2 }, clouds: { coverage: 0.62, color: 0x452278, scale: 1.3, seed: 6.1 } },
+    sun: 0x8be9ff, sunInt: 2.3, fog: 0x0d091c,
+    ray: [0.65, 0.32, 1.35], hdrA: [4.4, 0.55, 3.6], hdrB: [0.35, 3.6, 4.8],
+    lut: buildLut((r, g, b) => [Math.pow(r, 0.95) * 1.04 + 0.02, g * 0.92, Math.pow(b, 0.85) * 1.18 + 0.04]),
+  },
+  crimson: {
+    sky: { zenith: 0x0c0408, horizon: 0x7c1618, ground: 0x0d0506, intensity: 1.0, glow: { color: 0xff3b2f, intensity: 1.1, height: 0.24 }, clouds: { coverage: 0.65, color: 0x5c181d, scale: 1.15, seed: 4.5 } },
+    sun: 0xff6e52, sunInt: 2.8, fog: 0x1a080a,
+    ray: [1.45, 0.34, 0.22], hdrA: [5.4, 0.65, 0.25], hdrB: [4.5, 2.2, 0.45],
+    lut: buildLut((r, g, b) => [Math.pow(r, 0.85) * 1.16, Math.pow(g, 1.1) * 0.86, Math.pow(b, 1.15) * 0.82]),
+  },
+  aurora: {
+    sky: { zenith: 0x04121c, horizon: 0x185c5e, ground: 0x060d14, intensity: 1.05, glow: { color: 0x44f5c8, intensity: 0.95, height: 0.22 }, clouds: { coverage: 0.54, color: 0x358c8a, scale: 1.35, seed: 9.2 } },
+    sun: 0xb8f3ff, sunInt: 2.4, fog: 0x07171e,
+    ray: [0.28, 1.25, 1.05], hdrA: [0.45, 4.2, 3.0], hdrB: [0.9, 2.5, 5.2],
+    lut: buildLut((r, g, b) => [r * 0.88, Math.pow(g, 0.9) * 1.08 + 0.02, Math.pow(b, 0.88) * 1.14 + 0.03]),
+  },
+};
+
+// 2. Renderer & Scene
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById("app").appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x1c1718, 0.024);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 180);
+camera.position.set(1.8, 3.6, 11.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.485;
+controls.target.set(0, 2.4, 0);
+
+const sun = new THREE.DirectionalLight(0xffd79a, 3.1);
+sun.position.set(12, 18, -11);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -14; sun.shadow.camera.right = 14;
+sun.shadow.camera.top = 14; sun.shadow.camera.bottom = -14;
+scene.add(sun);
+
+// 3. Rain-Slicked Sanctuary Architecture + Ruined Lintels + Reflective Chrome Astrolabe
+const { map: stoneMap, rough: stoneRough } = makeWetStoneMaps();
+const wetFloorMat = new THREE.MeshStandardMaterial({
+  map: stoneMap,
+  roughnessMap: stoneRough,
+  roughness: 1.0,
+  metalness: 0.35,
+});
+const columnMat = new THREE.MeshStandardMaterial({
+  map: stoneMap,
+  roughness: 0.68,
+  metalness: 0.12,
+});
+const obsidianTrim = new THREE.MeshStandardMaterial({ color: 0x1b1f29, roughness: 0.32, metalness: 0.65 });
+const chromeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.04, metalness: 1.0 });
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xf7c96a, roughness: 0.16, metalness: 0.95 });
+const hdrMatA = new THREE.MeshBasicMaterial({ color: new THREE.Color(4.6, 1.9, 0.4) });
+const hdrMatB = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 2.8, 4.2) });
+
+// Wet reflective terraced floor
+const baseFloor = new THREE.Mesh(new THREE.BoxGeometry(28, 0.4, 28), wetFloorMat);
+baseFloor.position.y = -0.2;
+baseFloor.receiveShadow = true;
+scene.add(baseFloor);
+
+for (let i = 0; i < 2; i++) {
+  const step = new THREE.Mesh(new THREE.BoxGeometry(11.6 - i * 2.4, 0.32, 11.6 - i * 2.4), i === 0 ? obsidianTrim : wetFloorMat);
+  step.position.y = i * 0.32 + 0.16;
+  step.receiveShadow = step.castShadow = true;
+  scene.add(step);
+}
+
+// Tall grand colonnade + broken overhead architrave framing the sky
+const pillarCoords = [[-4.8, -4.4], [4.8, -4.4], [-5.2, 0.4], [5.2, 0.4], [-4.8, 4.8], [4.8, 4.8]];
+for (const [x, z] of pillarCoords) {
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.55, 1.35), obsidianTrim);
+  plinth.position.set(x, 0.28, z);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 6.2, 24), columnMat);
+  shaft.position.set(x, 3.6, z);
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.36, 1.3), obsidianTrim);
+  cap.position.set(x, 6.85, z);
+  const runeBar = new THREE.Mesh(new THREE.BoxGeometry(0.12, 4.4, 0.12), hdrMatA);
+  runeBar.position.set(x * 0.88, 3.5, z * 0.88);
+  for (const m of [plinth, shaft, cap]) { m.castShadow = m.receiveShadow = true; }
+  scene.add(plinth, shaft, cap, runeBar);
+}
+// Overhead lintel beams creating dramatic sun-shaft silhouettes
+const lintelL = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 10.6), obsidianTrim);
+lintelL.position.set(-4.95, 7.35, 0.2); lintelL.castShadow = true;
+const lintelR = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 10.6), obsidianTrim);
+lintelR.position.set(4.95, 7.35, 0.2); lintelR.castShadow = true;
+const lintelBack = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.72, 1.15), obsidianTrim);
+lintelBack.position.set(0, 7.38, -4.4); lintelBack.castShadow = true;
+scene.add(lintelL, lintelR, lintelBack);
+
+// Central Floating Astrolabe (Chrome Orb + Triple Gyroscopic HDR Rings)
+const astro = new THREE.Group();
+astro.position.set(0, 2.75, 0);
+const orb = new THREE.Mesh(new THREE.SphereGeometry(1.08, 48, 32), chromeMat);
+orb.castShadow = true;
+const ring1 = new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.08, 20, 96), goldMat);
+const ring2 = new THREE.Mesh(new THREE.TorusGeometry(2.18, 0.042, 16, 96), hdrMatB);
+const ring3 = new THREE.Mesh(new THREE.TorusGeometry(2.62, 0.028, 12, 96), hdrMatA);
+astro.add(orb, ring1, ring2, ring3);
+scene.add(astro);
+
+// 4. Multi-Beam Volumetric God Rays (Custom Fresnel + Noise Dust Shaft Shader)
+const rayUniforms = {
+  uTime: { value: 0 },
+  uColor: { value: new THREE.Color(1.3, 0.88, 0.42) },
+  uIntensity: { value: 0.24 },
+};
+const godRayMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  blending: THREE.AdditiveBlending,
+  uniforms: rayUniforms,
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    varying vec3 vNormal;
+    varying vec3 vView;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vNormal = normalize(mat3(modelMatrix) * normal);
+      vView = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform float uTime;
+    uniform vec3 uColor;
+    uniform float uIntensity;
+    varying vec2 vUv;
+    varying vec3 vNormal;
+    varying vec3 vView;
+    void main() {
+      float fres = pow(abs(dot(vNormal, vView)), 1.75);
+      float vFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.08, vUv.y);
+      float wisp = 0.55 + 0.45 * sin(vUv.x * 18.0 + uTime * 0.55) * cos(vUv.y * 6.0 - uTime * 0.35);
+      float a = fres * vFade * wisp * uIntensity;
+      if (a < 0.004) discard;
+      gl_FragColor = vec4(uColor * a, a);
+    }
+  `,
+});
+
+for (const [bx, bz, rTop, rBot] of [[-2.1, -1.6, 0.8, 2.8], [0.2, -0.4, 1.0, 3.6], [2.4, -1.9, 0.75, 2.5]]) {
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, 14, 28, 1, true), godRayMat);
+  beam.position.set(bx, 6.2, bz);
+  beam.rotation.z = -0.34;
+  beam.rotation.x = 0.22;
+  scene.add(beam);
+}
+
+// Floating luminous dust motes caught in the sunbeams
+const dustPool = new FlipbookPool(scene, makeDustTex(), { cols: 1, rows: 1, maxCount: 160, additive: true, lumaAlpha: true });
+let dustColor = [1.0, 0.85, 0.55];
+
+// 5. PostProcessStack + Dynamic Mood Switcher
+const post = new PostProcessStack(renderer, scene, camera, {
+  width: window.innerWidth,
+  height: window.innerHeight,
+  samples: 2,
+  gtao: { radius: 0.68, distanceExponent: 1.45, blendIntensity: 0.62 },
+  bloom: { strength: 0.54, radius: 0.58, threshold: 1.18 },
+  vignette: 0.32,
+  lut: { texture: MOODS.gold.lut, intensity: 0.92 },
+});
+
+const envCache = new Map();
+function applyMood(key) {
+  const m = MOODS[key] || MOODS.gold;
+  let cached = envCache.get(key);
+  if (!cached) {
+    const skyTex = bakeGradientSkyTexture(m.sky, { width: 320, height: 160 });
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envRt = pmrem.fromEquirectangular(skyTex);
+    pmrem.dispose();
+    cached = { skyTex, envRt };
+    envCache.set(key, cached);
+  }
+  scene.background = cached.skyTex;
+  scene.environment = cached.envRt.texture;
+  scene.fog.color.setHex(m.fog);
+  sun.color.setHex(m.sun);
+  sun.intensity = m.sunInt;
+  rayUniforms.uColor.value.setRGB(...m.ray);
+  hdrMatA.color.setRGB(...m.hdrA);
+  hdrMatB.color.setRGB(...m.hdrB);
+  post.lutPass.lut = m.lut;
+  dustColor = m.ray;
+}
+applyMood("gold");
+
+// Controls
+document.getElementById("mood-btns").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-mood]");
+  if (!b) return;
+  applyMood(b.dataset.mood);
+  for (const el of document.querySelectorAll("#mood-btns button")) el.classList.toggle("active", el === b);
+});
+const bGtao = document.getElementById("b-gtao");
+bGtao.addEventListener("click", () => {
+  if (!post.gtaoPass) return;
+  const on = !post.gtaoPass.enabled;
+  post.gtaoPass.enabled = on;
+  bGtao.textContent = on ? "开" : "关";
+  bGtao.classList.toggle("active", on);
+});
+const sRays = document.getElementById("s-rays"), vRays = document.getElementById("v-rays");
+sRays.addEventListener("input", () => { const v = parseFloat(sRays.value); rayUniforms.uIntensity.value = v; vRays.textContent = v.toFixed(2); });
+const sBloom = document.getElementById("s-bloom"), vBloom = document.getElementById("v-bloom");
+sBloom.addEventListener("input", () => { const v = parseFloat(sBloom.value); if (post.bloomPass) post.bloomPass.strength = v; vBloom.textContent = v.toFixed(2); });
+const sLut = document.getElementById("s-lut"), vLut = document.getElementById("v-lut");
+sLut.addEventListener("input", () => { const v = parseFloat(sLut.value); post.lutPass.intensity = v; vLut.textContent = v.toFixed(2); });
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  post.setSize(window.innerWidth, window.innerHeight);
+});
+
+const clock = new THREE.Clock();
+let t = 0;
+// Pre-populate ambient dust motes
+for (let i = 0; i < 65; i++) {
+  dustPool.spawn({
+    pos: [(Math.random() - 0.5) * 11, 0.5 + Math.random() * 6.5, (Math.random() - 0.5) * 10],
+    vel: [(Math.random() - 0.5) * 0.25, 0.18 + Math.random() * 0.32, (Math.random() - 0.5) * 0.25],
+    life: 2.2 + Math.random() * 3.0,
+    size0: 0.06 + Math.random() * 0.08,
+    size1: 0.03,
+    mode: 0,
+    color0: dustColor,
+    hdr: 1.9,
+    alpha: 0.85,
+  });
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  t += dt;
+
+  ring1.rotation.x = t * 0.52;
+  ring1.rotation.y = t * 0.34;
+  ring2.rotation.x = -t * 0.38 + 0.7;
+  ring2.rotation.z = t * 0.55;
+  ring3.rotation.y = -t * 0.62;
+  ring3.rotation.x = Math.PI * 0.28 + Math.sin(t * 0.8) * 0.25;
+  astro.position.y = 2.75 + Math.sin(t * 1.4) * 0.16;
+  rayUniforms.uTime.value = t;
+
+  if (Math.random() < dt * 24) {
+    dustPool.spawn({
+      pos: [(Math.random() - 0.5) * 11, 0.4 + Math.random() * 5.2, (Math.random() - 0.5) * 10],
+      vel: [(Math.random() - 0.5) * 0.25, 0.25 + Math.random() * 0.35, (Math.random() - 0.5) * 0.25],
+      life: 2.5 + Math.random() * 2.5,
+      size0: 0.07 + Math.random() * 0.07,
+      size1: 0.02,
+      mode: 0,
+      color0: dustColor,
+      hdr: 2.0,
+      alpha: 0.85,
+    });
+  }
+  dustPool.update(dt);
+  controls.update();
+  post.render();
+}
+animate();
+</script>
+</body>
+</html>

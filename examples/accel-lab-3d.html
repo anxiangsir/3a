@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Accel Lab — Tet-Cage Crowd Picking, CSM Alpha-Mask DAG, Merged-Node BVH</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .pip-label { position: fixed; left: 16px; bottom: 196px; z-index: 10; pointer-events: none; font-size: 10.5px;
+    font-family: var(--lab-mono); color: #e2e8f0; background: var(--lab-panel-soft); border-radius: 4px; padding: 2px 6px; }
+  @media (max-width: 680px), (max-height: 440px) { .pip-label { display: none; } }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>Accel Lab · 光追加速结构实验室 (HPG 2026)</h1>
+  <p>A2 tetrahedral-cage crowd ray picking · A4 common-subtree-merged alpha-mask DAG · A1 merged-node block BVH</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">A2 · Tet-Cage Crowd Picking</div>
+  <div class="row">
+    <div class="row-head"><span>角色数 (crowd size)</span><span id="v-n">16</span></div>
+    <input id="s-n" type="range" min="1" max="48" step="1" value="16">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>笼分辨率 (voxels / longest axis)</span><span id="v-res">16</span></div>
+    <input id="s-res" type="range" min="4" max="24" step="2" value="16">
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-baseline" type="button">Baseline refit: on</button>
+    <button class="mini-btn" id="btn-cage" type="button">Show cage: off</button>
+    <button class="mini-btn active" id="btn-anim" type="button">Animate: on</button>
+    <button class="mini-btn" id="btn-rays" type="button">Ray fan: off</button>
+  </div>
+  <div class="stats" id="stats-cage"></div>
+
+  <div class="sec-title">A4 · Alpha-Mask DAG Foliage Cards</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-dag" type="button">Cards: DAG LOD</button>
+    <button class="mini-btn active" id="btn-dither" type="button">DAG mode: dither</button>
+  </div>
+  <div class="stats" id="stats-dag"></div>
+
+  <div class="sec-title">A1 · Merged-Node BVH (static scene)</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-pip" type="button">PiP trace: merged</button>
+    <button class="mini-btn" id="btn-pipoff" type="button">PiP: on</button>
+  </div>
+  <div class="stats" id="stats-bvh"></div>
+</div>
+
+<div class="pip-label" id="pip-label">GPU trace (merged-node BVH)</div>
+<div class="hint"><b>移动鼠标</b> 在人群上做射线拾取 (绿 = 四面体笼, 红 = SkinnedMeshBVH) · <b>拖拽</b> 环绕 · 左侧近景/远景叶片卡对比 DAG LOD 与 alphaHash (mip)</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { SkinnedMeshBVH } from "three-mesh-bvh";
+import {
+  GpuSceneBVH,
+  GPU_SCENE_BVH_GLSL,
+  createSeededRng,
+  TetCage,
+  TetCageRaycaster,
+  AlphaMaskDag,
+  patchAlphaMaskDagMaterial,
+  MergedNodeBVH,
+  MERGED_NODE_BVH_GLSL,
+  MERGED_SCENE_BVH_GLSL,
+  traceMeshBVHTextures,
+  meshBVHTextureBytes,
+} from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize } from "./shared/look.js";
+
+const QA = new URLSearchParams(location.search).has("qa");
+const rng = createSeededRng(QA ? 1234 : 99);
+
+const renderer = createRenderer({ preset: "studio" });
+const scene = new THREE.Scene();
+applySky(renderer, scene, "studio", { fog: { near: 28, far: 90 } });
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(9, 7, 15);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.update();
+const { key: sun } = addLights(scene, { preset: "studio", shadowExtent: 16, target: [1, 0, -2] });
+const ground = addGround(scene, { preset: "studio", radius: 45, gridSpacing: 2 });
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.22, radius: 0.45, threshold: 1.0 }, vignette: 0.3 });
+
+// =====================================================================================================
+// A2 — procedural skinned characters (~29k triangles, 12 bones) and the tet-cage raycaster
+// =====================================================================================================
+function createCharacterGeometry() {
+  const parts = [];
+  const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+  const skin = (geo, fn) => {
+    const p = geo.attributes.position, si = [], sw = [];
+    for (let i = 0; i < p.count; i++) { const [a, b, w] = fn(p.getX(i), p.getY(i), p.getZ(i)); si.push(a, b, 0, 0); sw.push(1 - w, w, 0, 0); }
+    geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(si, 4));
+    geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(sw, 4));
+    geo.deleteAttribute("uv");
+    parts.push(geo);
+  };
+  skin(new THREE.CylinderGeometry(0.22, 0.2, 0.7, 64, 48).translate(0, 1.15, 0), (x, y) => (y < 1.1 ? [0, 1, smooth(0.9, 1.1, y)] : [1, 2, smooth(1.2, 1.4, y)]));
+  skin(new THREE.SphereGeometry(0.15, 48, 32).translate(0, 1.68, 0), () => [3, 3, 0]);
+  skin(new THREE.CylinderGeometry(0.07, 0.07, 0.25, 24, 8).translate(0, 1.5, 0), (x, y) => [2, 3, smooth(1.45, 1.6, y)]);
+  for (const s of [-1, 1]) {
+    const L = s < 0 ? 0 : 1;
+    skin(new THREE.CylinderGeometry(0.06, 0.07, 0.8, 40, 60).rotateZ(Math.PI / 2).translate(s * 0.6, 1.4, 0), (x) => {
+      const ax = Math.abs(x);
+      return ax < 0.3 ? [2, 4 + L, smooth(0.2, 0.3, ax)] : [4 + L, 6 + L, smooth(0.55, 0.65, ax)];
+    });
+    skin(new THREE.CylinderGeometry(0.09, 0.07, 0.8, 40, 60).translate(s * 0.2, 0.45, 0), (x, y) =>
+      y > 0.75 ? [0, 8 + L, 1 - smooth(0.75, 0.85, y)] : [8 + L, 10 + L, 1 - smooth(0.4, 0.5, y)]);
+  }
+  return mergeGeometries(parts);
+}
+function createCharacter(geometry, material) {
+  const b = Array.from({ length: 12 }, () => new THREE.Bone());
+  const at = [[-1, 0, 0.85, 0], [0, 0, 0.25, 0], [1, 0, 0.3, 0], [2, 0, 0.15, 0], [2, -0.25, 0.05, 0], [2, 0.25, 0.05, 0],
+    [4, -0.35, 0, 0], [5, 0.35, 0, 0], [0, -0.2, 0, 0], [0, 0.2, 0, 0], [8, 0, -0.4, 0], [9, 0, -0.4, 0]];
+  at.forEach(([parent, x, y, z], i) => { b[i].position.set(x, y, z); if (parent >= 0) b[parent].add(b[i]); });
+  const mesh = new THREE.SkinnedMesh(geometry, material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.add(b[0]);
+  mesh.bind(new THREE.Skeleton(b));
+  return mesh;
+}
+function poseCharacter(mesh, p) {
+  const b = mesh.skeleton.bones, s = Math.sin(p), c = Math.cos(p);
+  b[0].position.y = 0.85 + 0.04 * Math.abs(c);
+  b[0].rotation.set(0, 0.25 * s, 0);
+  b[1].rotation.set(0.15 * c, 0.2 * s, 0.08 * s);
+  b[2].rotation.set(0.1 * s, -0.25 * s, 0);
+  b[3].rotation.set(0.2 * c, 0.4 * s, 0);
+  b[4].rotation.set(0.5 * s, 0.3 * c, 0.7 + 0.2 * c);
+  b[5].rotation.set(-0.5 * s, -0.3 * c, -0.7 - 0.2 * s);
+  b[6].rotation.set(0, 0.7 + 0.4 * s, 0);
+  b[7].rotation.set(0, -0.7 + 0.4 * c, 0);
+  b[8].rotation.set(0.6 * s, 0, -0.08);
+  b[9].rotation.set(-0.6 * s, 0, 0.08);
+  b[10].rotation.set(0.45 * (1 + c), 0, 0);
+  b[11].rotation.set(0.45 * (1 - c), 0, 0);
+}
+
+const charGeo = createCharacterGeometry();
+const crowdRoot = new THREE.Group();
+scene.add(crowdRoot);
+const crowd = { meshes: [], bvhs: [], raycaster: new TetCageRaycaster(), cage: null, res: 16 };
+const cages = new Map();
+function getCage(res) {
+  if (!cages.has(res)) cages.set(res, new TetCage(charGeo, { resolution: res }));
+  return cages.get(res);
+}
+function buildCrowd(n) {
+  for (const m of crowd.meshes) crowdRoot.remove(m);
+  crowd.meshes = [];
+  crowd.cage = getCage(crowd.res);
+  crowd.raycaster = new TetCageRaycaster();
+  for (let i = 0; i < n; i++) {
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(0.55 + 0.35 * rng(), 0.45, 0.55), roughness: 0.6 });
+    const m = createCharacter(charGeo, mat);
+    const row = Math.floor(i / 8), col = i % 8;
+    m.position.set((col - 3.5) * 1.6 + (rng() - 0.5) * 0.4, 0, -row * 1.8 + 2 + (rng() - 0.5) * 0.4);
+    m.rotation.y = (rng() - 0.5) * 1.2;
+    m.userData.phase = rng() * Math.PI * 2;
+    m.userData.speed = 0.8 + 0.6 * rng();
+    poseCharacter(m, m.userData.phase);
+    crowdRoot.add(m);
+    crowd.meshes.push(m);
+    crowd.raycaster.add(m, crowd.cage);
+  }
+  crowdRoot.updateMatrixWorld(true);
+  crowd.raycaster.update();
+  crowd.bvhs = crowd.meshes.map((m) => new SkinnedMeshBVH(m, { indirect: true }));
+  rebuildCageLines();
+}
+
+// Cage wireframe of the first character (edges of its deformed tetrahedra).
+let cageLines = null;
+function rebuildCageLines() {
+  if (cageLines) { scene.remove(cageLines); cageLines.geometry.dispose(); }
+  const cage = crowd.cage;
+  const edges = new Set();
+  const pairs = [];
+  for (let t = 0; t < cage.tetCount; t++) {
+    for (let a = 0; a < 4; a++) for (let b = a + 1; b < 4; b++) {
+      const i = cage.tetVerts[t * 4 + a], j = cage.tetVerts[t * 4 + b];
+      const k = i < j ? i * 65536 + j : j * 65536 + i;
+      if (!edges.has(k)) { edges.add(k); pairs.push(i, j); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cage.vertexCount * 3), 3));
+  g.setIndex(pairs);
+  cageLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x9ae600, transparent: true, opacity: 0.55 }));
+  cageLines.frustumCulled = false;
+  cageLines.visible = ui.cage;
+  scene.add(cageLines);
+}
+function updateCageLines() {
+  if (!cageLines || !cageLines.visible || !crowd.raycaster.instances.length) return;
+  cageLines.geometry.attributes.position.array.set(crowd.raycaster.instances[0].cageWorld);
+  cageLines.geometry.attributes.position.needsUpdate = true;
+}
+
+// Picking markers + ray fan.
+const markTet = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 12), new THREE.MeshBasicMaterial({ color: 0x76ff3a, depthTest: false }));
+const markRef = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff4d4d, depthTest: false }));
+markTet.renderOrder = markRef.renderOrder = 10;
+scene.add(markTet, markRef);
+const FAN = 64;
+const fanGeo = new THREE.BufferGeometry();
+fanGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(FAN * 6), 3));
+const fan = new THREE.LineSegments(fanGeo, new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.6 }));
+fan.frustumCulled = false;
+fan.visible = false;
+scene.add(fan);
+
+// =====================================================================================================
+// A4 — procedural foliage masks, DAG-patched cards vs mipmapped alphaMap + alphaHash cards
+// =====================================================================================================
+function leafMask(N, seed) {
+  const r = createSeededRng(seed);
+  const a = new Uint8Array(N * N);
+  for (let i = 0; i < 22; i++) {
+    const cx = (0.15 + 0.7 * r()) * N, cy = (0.1 + 0.8 * r()) * N, ang = r() * Math.PI * 2;
+    const len = (0.09 + 0.08 * r()) * N, wid = 0.3 + 0.15 * r(), serr = 9 + Math.floor(r() * 6);
+    const c = Math.cos(ang), s = Math.sin(ang), R = Math.ceil(len * 1.1);
+    for (let y = Math.max(0, Math.floor(cy - R)); y < Math.min(N, cy + R); y++) {
+      for (let x = Math.max(0, Math.floor(cx - R)); x < Math.min(N, cx + R); x++) {
+        const dx = x + 0.5 - cx, dy = y + 0.5 - cy, u = (dx * c + dy * s) / len, v = (-dx * s + dy * c) / len;
+        if (u < -1 || u > 1) continue;
+        const half = wid * Math.sqrt(Math.max(0, 1 - u * u)) * (1 + 0.08 * Math.sin((u + 1) * serr * Math.PI));
+        if (Math.abs(v) < half && !(Math.abs(v) < 0.012 && u > -0.9)) a[y * N + x] = 255;
+      }
+    }
+  }
+  // Twigs: thin lines joining the leaves to the base (sub-texel at distance -> classic alpha-test thinning).
+  for (let k = 0; k < 10; k++) {
+    const x0 = N * 0.5, y0 = N - 1, x1 = (0.15 + 0.7 * r()) * N, y1 = (0.1 + 0.6 * r()) * N;
+    for (let t = 0; t <= 1; t += 0.5 / N) {
+      const x = Math.round(x0 + (x1 - x0) * t), y = Math.round(y0 + (y1 - y0) * t);
+      for (let o = -1; o <= 1; o++) if (x + o >= 0 && x + o < N) a[y * N + x + o] = 255;
+    }
+  }
+  return a;
+}
+function grassMask(N, seed) {
+  const r = createSeededRng(seed);
+  const a = new Uint8Array(N * N);
+  for (let b = 0; b < 70; b++) {
+    const x0 = r() * N, bend = (r() - 0.5) * 0.5 * N, h = (0.45 + 0.55 * r()) * N, w = 1 + 2 * r();
+    for (let y = 0; y < N; y++) {
+      const t = (N - 1 - y) / h;
+      if (t > 1) continue;
+      const cx = x0 + bend * t * t, hw = w * (1 - 0.7 * t);
+      for (let x = Math.max(0, Math.floor(cx - hw)); x <= Math.min(N - 1, cx + hw); x++) a[y * N + x] = 255;
+    }
+  }
+  return a;
+}
+const MASK_N = 1024;
+const foliage = [];
+const cardGroup = new THREE.Group();
+scene.add(cardGroup);
+for (const [kind, mask, color] of [["leaves", leafMask(MASK_N, 5), 0x4f8a2c], ["grass", grassMask(MASK_N, 8), 0x7fae3a]]) {
+  // Mask row 0 is the top of the image: flipY true for both the DataTexture and the DAG lookup.
+  const rgba = new Uint8Array(MASK_N * MASK_N * 4);
+  for (let y = 0; y < MASK_N; y++) for (let x = 0; x < MASK_N; x++) rgba.fill(mask[y * MASK_N + x], ((MASK_N - 1 - y) * MASK_N + x) * 4, ((MASK_N - 1 - y) * MASK_N + x) * 4 + 4);
+  const alphaMap = new THREE.DataTexture(rgba, MASK_N, MASK_N);
+  alphaMap.generateMipmaps = true;
+  alphaMap.minFilter = THREE.LinearMipmapLinearFilter;
+  alphaMap.magFilter = THREE.LinearFilter;
+  alphaMap.needsUpdate = true;
+  const t0 = performance.now();
+  const dag = AlphaMaskDag.fromAlpha(mask, MASK_N, MASK_N);
+  const encodeMs = performance.now() - t0;
+  let opaque = 0;
+  for (const v of mask) opaque += v >= 128;
+  const base = new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, alphaMap, alphaHash: true, roughness: 0.8 });
+  const dagMatD = patchAlphaMaskDagMaterial(new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, alphaMap, roughness: 0.8 }), dag, { mode: "dither", flipY: true });
+  const dagMatT = patchAlphaMaskDagMaterial(new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, alphaMap, roughness: 0.8 }), dag, { mode: "threshold", flipY: true });
+  foliage.push({ kind, dag, base, dagMatD, dagMatT, encodeMs, coverage: opaque / (MASK_N * MASK_N), meshes: [] });
+}
+// Rows of cards receding to the left: near ones show exact texels, far ones show LOD coverage.
+for (let i = 0; i < 18; i++) {
+  const f = foliage[i % 2];
+  const size = 1.6;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), f.dagMatD);
+  m.castShadow = true;
+  m.position.set(-8 - (i % 3) * 1.1, size / 2, 4 - i * 2.4);
+  m.rotation.y = 0.9 + (rng() - 0.5) * 0.3;
+  cardGroup.add(m);
+  f.meshes.push(m);
+}
+
+// =====================================================================================================
+// A1 — merged-node BVH over the static scene (ground + props), PiP GPU trace
+// =====================================================================================================
+const props = new THREE.Group();
+scene.add(props);
+const propGeos = [new THREE.TorusKnotGeometry(0.5, 0.17, 160, 20), new THREE.IcosahedronGeometry(0.6, 4), new THREE.BoxGeometry(1, 1, 1, 6, 6, 6)];
+for (let i = 0; i < 12; i++) {
+  const m = new THREE.Mesh(propGeos[i % 3], new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(rng(), 0.6, 0.55), roughness: 0.4 + 0.5 * rng() }));
+  m.castShadow = true;
+  m.receiveShadow = true;
+  m.position.set(8 + (rng() - 0.5) * 6, 0.7 + rng() * 1.5, (rng() - 0.5) * 16);
+  m.rotation.set(rng() * 3, rng() * 3, rng() * 3);
+  props.add(m);
+}
+scene.updateMatrixWorld(true);
+const tracer = new GpuSceneBVH().build([ground, props]);
+const tBuild = performance.now();
+const merged = MergedNodeBVH.fromSceneBVH(tracer);
+const mergedBuildMs = performance.now() - tBuild;
+const binBytes = meshBVHTextureBytes(tracer.uniformStruct);
+const fetchStats = (() => {
+  const r = createSeededRng(17), o = new THREE.Vector3(), d = new THREE.Vector3(), b = tracer.bounds;
+  const sM = { texels: 0, bytes: 0, nodeBlocks: 0, primBlocks: 0, triangleTests: 0 }, sB = { texels: 0, bytes: 0, triangleTests: 0 };
+  let agree = 0;
+  const n = 3000;
+  for (let i = 0; i < n; i++) {
+    o.set(THREE.MathUtils.lerp(b.min.x, b.max.x, r()), 0.2 + r() * 3, THREE.MathUtils.lerp(b.min.z, b.max.z, r()));
+    d.set(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1).normalize();
+    const a = merged.raycastFirst(o, d, { stats: sM });
+    const ad = a ? a.distance : -1, at = a ? a.triangle : -1;
+    const c = traceMeshBVHTextures(tracer.uniformStruct, o, d, sB);
+    if ((c ? c.distance : -1) === ad && (c ? c.triangle : -1) === at) agree++;
+  }
+  return { n, agree, mergedTexels: sM.texels / n, mergedBytes: sM.bytes / n, binTexels: sB.texels / n, binBytes: sB.bytes / n };
+})();
+
+const pipMat = new THREE.ShaderMaterial({
+  uniforms: { ...tracer.uniforms, ...merged.uniforms, uCamWorld: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() }, uMerged: { value: 1 }, uLight: { value: sun.position } },
+  vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+  fragmentShader: `precision highp float; precision highp int; precision highp usampler2D; precision highp sampler2D;
+    ${GPU_SCENE_BVH_GLSL}
+    ${MERGED_NODE_BVH_GLSL}
+    ${MERGED_SCENE_BVH_GLSL}
+    uniform mat4 uCamWorld; uniform mat4 uInvProj; uniform int uMerged; uniform vec3 uLight;
+    varying vec2 vUv;
+    void main() {
+      vec3 ro, rd;
+      ndcToCameraRay(vUv * 2.0 - 1.0, uCamWorld, uInvProj, ro, rd);
+      rd = normalize(rd);
+      SceneHit h;
+      bool hit = uMerged == 1 ? mergedSceneTrace(ro, rd, h) : sceneTrace(ro, rd, h);
+      if (!hit) { gl_FragColor = vec4(0.04, 0.06, 0.1, 1.0); return; }
+      vec3 L = normalize(uLight);
+      bool vis = uMerged == 1 ? mergedSceneVisible(h.position, h.faceNormal, h.position + L * 50.0) : sceneVisible(h.position, h.faceNormal, h.position + L * 50.0);
+      vec3 c = h.albedo * (0.25 + 0.75 * max(dot(h.normal, L), 0.0) * (vis ? 1.0 : 0.0));
+      gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+    }`,
+});
+const pipQuad = new FullScreenQuad(pipMat);
+
+// =====================================================================================================
+// UI
+// =====================================================================================================
+const ui = { baseline: true, cage: false, anim: !QA, rays: false, dag: true, dither: true, pipMerged: true, pip: true };
+const $ = (id) => document.getElementById(id);
+const toggle = (id, key, label, on, off) => {
+  $(id).addEventListener("click", () => {
+    ui[key] = !ui[key];
+    $(id).classList.toggle("active", ui[key]);
+    $(id).textContent = `${label}: ${ui[key] ? on : off}`;
+    applyUi();
+  });
+};
+toggle("btn-baseline", "baseline", "Baseline refit", "on", "off");
+toggle("btn-cage", "cage", "Show cage", "on", "off");
+toggle("btn-anim", "anim", "Animate", "on", "off");
+toggle("btn-rays", "rays", "Ray fan", "on", "off");
+toggle("btn-dag", "dag", "Cards", "DAG LOD", "alphaHash");
+toggle("btn-dither", "dither", "DAG mode", "dither", "threshold");
+toggle("btn-pip", "pipMerged", "PiP trace", "merged", "binary");
+toggle("btn-pipoff", "pip", "PiP", "on", "off");
+$("btn-anim").classList.toggle("active", ui.anim);
+$("btn-anim").textContent = `Animate: ${ui.anim ? "on" : "off"}`;
+function applyUi() {
+  if (cageLines) cageLines.visible = ui.cage;
+  fan.visible = ui.rays;
+  for (const f of foliage) for (const m of f.meshes) m.material = !ui.dag ? f.base : ui.dither ? f.dagMatD : f.dagMatT;
+  pipMat.uniforms.uMerged.value = ui.pipMerged ? 1 : 0;
+  $("pip-label").textContent = `GPU trace (${ui.pipMerged ? "merged-node BVH" : "three-mesh-bvh binary"})`;
+  $("pip-label").style.display = ui.pip ? "" : "none";
+}
+$("s-n").addEventListener("input", (e) => { $("v-n").textContent = e.target.value; buildCrowd(+e.target.value); });
+$("s-res").addEventListener("input", (e) => { $("v-res").textContent = e.target.value; crowd.res = +e.target.value; buildCrowd(crowd.meshes.length); });
+
+const fmt = (b) => (b > 1e6 ? `${(b / 1e6).toFixed(2)} MB` : `${(b / 1024).toFixed(1)} KB`);
+$("stats-dag").innerHTML = foliage
+  .map((f) => `<b>${f.kind}</b> ${MASK_N}² mask, coverage ${(f.coverage * 100).toFixed(1)}%\n` +
+    `DAG ${fmt(f.dag.byteLength)} = <b>${f.dag.bitsPerTexel.toFixed(3)} bit/texel</b> (${(1 / f.dag.bitsPerTexel).toFixed(1)}x vs 1-bit ${fmt(MASK_N * MASK_N / 8)}), encode ${f.encodeMs.toFixed(0)} ms`)
+  .join("\n") + "\nnear: exact texel test · far: aggregate-opacity LOD";
+$("stats-bvh").innerHTML =
+  `${merged.stats.triangles} tris · build ${mergedBuildMs.toFixed(0)} ms (greedy + merging)\n` +
+  `merged: <b>${fmt(merged.stats.textureBytes + merged.stats.primIdTextureBytes)}</b> (${merged.stats.nodeBlocks}×64 B nodes, ${merged.stats.primBlocks}×128 B prims)\n` +
+  `  ${merged.stats.nodesPerBlock.toFixed(2)} nodes/block · ${merged.stats.trisPerPrimBlock.toFixed(2)} tris/block · MSAH ${merged.stats.msahBytesPerRay.toFixed(0)} B/ray\n` +
+  `binary three-mesh-bvh: <b>${fmt(binBytes.total)}</b>\n` +
+  `fetch/ray (emulated, random rays):\n  merged <b>${fetchStats.mergedTexels.toFixed(1)}</b> texels / ${fetchStats.mergedBytes.toFixed(0)} B\n  binary <b>${fetchStats.binTexels.toFixed(1)}</b> texels / ${fetchStats.binBytes.toFixed(0)} B\n` +
+  `same hit: ${fetchStats.agree}/${fetchStats.n}`;
+
+// Picking.
+const pointer = new THREE.Vector2(0.15, -0.1);
+let pointerActive = QA;
+renderer.domElement.addEventListener("pointermove", (e) => {
+  pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  pointerActive = true;
+});
+const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
+const pick = { tet: 0, ref: 0, diff: NaN, hitT: false, hitR: false, fanTet: 0, fanRef: 0 };
+const _hit = { distance: 0, point: new THREE.Vector3(), normal: new THREE.Vector3(), faceIndex: 0, instance: 0, object: null, tet: 0 };
+function refRaycast(ray) {
+  let best = null;
+  for (let i = 0; i < crowd.meshes.length; i++) {
+    const h = crowd.bvhs[i].raycastObject3D(crowd.meshes[i], raycaster, [])[0];
+    if (h && (!best || h.distance < best.distance)) best = h;
+  }
+  return best;
+}
+function doPick(withBaseline) {
+  raycaster.setFromCamera(pointer, camera);
+  const r = raycaster.ray;
+  let t = performance.now();
+  const ht = crowd.raycaster.raycastFirst(r.origin, r.direction, Infinity, _hit);
+  pick.tet = performance.now() - t;
+  pick.hitT = !!ht;
+  if (ht) markTet.position.copy(ht.point);
+  markTet.visible = !!ht;
+  if (withBaseline) {
+    t = performance.now();
+    const hr = refRaycast(r);
+    pick.ref = performance.now() - t;
+    pick.hitR = !!hr;
+    if (hr) markRef.position.copy(hr.point);
+    markRef.visible = !!hr;
+    pick.diff = ht && hr ? Math.abs(ht.distance - hr.distance) : NaN;
+  }
+  if (ui.rays) {
+    const pos = fanGeo.attributes.position.array;
+    const o = new THREE.Vector3(0, 1.4, 12), d = new THREE.Vector3();
+    t = performance.now();
+    for (let i = 0; i < FAN; i++) {
+      d.set(-0.5 + i / FAN, -0.05 + 0.04 * Math.sin(i * 1.7), -1).normalize();
+      const h = crowd.raycaster.raycastFirst(o, d, 40, _hit);
+      const end = h ? h.point : d.clone().multiplyScalar(40).add(o);
+      pos.set([o.x, o.y, o.z, end.x, end.y, end.z], i * 6);
+    }
+    pick.fanTet = performance.now() - t;
+    fanGeo.attributes.position.needsUpdate = true;
+  }
+}
+
+// =====================================================================================================
+// Loop
+// =====================================================================================================
+buildCrowd(16);
+applyUi();
+let lastNow = performance.now();
+let simTime = 0;
+const avg = { tet: 0, refit: NaN };
+let frameNo = 0;
+const REFIT_EVERY = 10; // the baseline costs ~20 ms per character: refit (and pick against it) every 10th frame
+function frame() {
+  const now = performance.now();
+  const dt = Math.min((now - lastNow) / 1000, 0.05);
+  lastNow = now;
+  if (ui.anim) simTime += dt;
+  for (const m of crowd.meshes) poseCharacter(m, m.userData.phase + simTime * 3 * m.userData.speed);
+  crowdRoot.updateMatrixWorld(true);
+  let t = performance.now();
+  crowd.raycaster.update();
+  const tetMs = performance.now() - t;
+  const baselineNow = ui.baseline && frameNo++ % REFIT_EVERY === 0;
+  if (baselineNow) {
+    t = performance.now();
+    for (const b of crowd.bvhs) b.refit();
+    const refitMs = performance.now() - t;
+    avg.refit = Number.isFinite(avg.refit) ? avg.refit * 0.7 + refitMs * 0.3 : refitMs;
+  }
+  avg.tet = avg.tet ? avg.tet * 0.9 + tetMs * 0.1 : tetMs;
+  updateCageLines();
+  if (pointerActive) doPick(baselineNow);
+  if (!ui.baseline) markRef.visible = false;
+  const mem = crowd.raycaster.memoryBytes;
+  const st = crowd.cage.stats;
+  $("stats-cage").innerHTML =
+    `${crowd.meshes.length} chars × ${st.sourceTriangles} tris · cage ${st.tets} tets / ${st.cageVertices} verts\n` +
+    `update/frame: tet cage <b>${avg.tet.toFixed(2)} ms</b> · SkinnedMeshBVH refit <b>${ui.baseline ? avg.refit.toFixed(1) + " ms" : "off"}</b>\n` +
+    `pick: tet ${pick.tet.toFixed(3)} ms · ref ${Number.isFinite(pick.ref) ? pick.ref.toFixed(3) + " ms" : "-"} · |Δt| ${Number.isFinite(pick.diff) ? (pick.diff * 1000).toFixed(1) + " mm" : "-"}\n` +
+    (ui.rays ? `ray fan ${FAN} rays: ${pick.fanTet.toFixed(2)} ms\n` : "") +
+    `memory: shared µBLAS ${fmt(mem.shared)} + ${fmt(mem.perInstance / Math.max(1, crowd.meshes.length))}/char + tetLAS ${fmt(mem.top)}`;
+
+  controls.update();
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  post.render();
+  if (ui.pip) {
+    const w = 320, h = 180;
+    pipMat.uniforms.uCamWorld.value.copy(camera.matrixWorld);
+    const pc = camera.clone();
+    pc.aspect = w / h;
+    pc.updateProjectionMatrix();
+    pipMat.uniforms.uInvProj.value.copy(pc.projectionMatrixInverse);
+    renderer.setScissorTest(true);
+    renderer.setScissor(16, 16, w, h);
+    renderer.setViewport(16, 16, w, h);
+    pipQuad.render(renderer);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, innerWidth, innerHeight);
+  }
+}
+renderer.setAnimationLoop(frame);
+autoResize(renderer, camera, post);
+
+window.__EXAMPLE__ = { THREE, renderer, scene, camera, controls, crowd, foliage, tracer, merged, fetchStats, ui, pick };
+</script>
+</body>
+</html>

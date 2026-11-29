@@ -1,0 +1,1045 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js 越级物理内核实验室 — AVBD 1000:1 刚体锁链 · VBD+OGC 零穿模披风 · ST-FLIP 大步长流体</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top { max-width: calc(100vw - 340px); }
+  .scene-tabs { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 12px; }
+  .tab-btn { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; font-size: 12px; text-align: left; }
+  .action-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+  .act-btn { padding: 7px 8px; }
+  .act-btn:hover { border-color: #38bdf8; background: rgba(56, 189, 248, 0.18); }
+  .act-btn.warn.on { border-color: #f59e0b; background: rgba(245, 158, 11, 0.25); color: var(--lab-warm); }
+  .explain-box {
+    background: rgba(255, 255, 255, 0.04); border-left: 3px solid var(--lab-accent);
+    border-radius: 4px; padding: 8px 10px; font-size: 11.5px; line-height: 1.5; color: var(--lab-dim);
+    margin-bottom: 10px;
+  }
+  .explain-box b { color: #fff; }
+  .stats { margin-bottom: 0; font-variant-numeric: tabular-nums; }
+  .stats .ok { color: #4ade80; font-weight: 700; }
+
+  @media (max-width: 720px), (max-height: 460px) {
+    .hud-top, .hint, .explain-box, .sec-title { display: none; }
+    .panel { left: 8px; right: 8px; top: 8px; width: auto; padding: 7px 8px; }
+    .scene-tabs { grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 6px; }
+    .tab-btn { padding: 5px 6px; font-size: 10px; justify-content: center; text-align: center; }
+    .tab-btn kbd { display: none; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>3a.js 越级物理内核沙盒 · AVBD + VBD/OGC + ST-FLIP</h1>
+  <p id="sub-desc">纯 JS TypedArray 零 GC 实现：专门治“重物压塌轻箱子、高速冲刺披风穿大腿、大步长水面炸数值”三大顽疾</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">切换物理与底层图形内核试验场 (1–5)</div>
+  <div class="scene-tabs">
+    <button class="tab-btn active" data-mode="avbd" type="button">
+      <span>AVBD 刚体 · 1000:1 铁球与锁链</span><kbd>1</kbd>
+    </button>
+    <button class="tab-btn" data-mode="cloth" type="button">
+      <span>VBD+OGC+Anderson · 零穿模披风</span><kbd>2</kbd>
+    </button>
+    <button class="tab-btn" data-mode="fluid" type="button">
+      <span>ST-FLIP + WebGL2 SSFR 折射流体</span><kbd>3</kbd>
+    </button>
+    <button class="tab-btn" data-mode="fracture" type="button">
+      <span>GJK/EPA + Voronoi 实时碎柱与布娃娃</span><kbd>4</kbd>
+    </button>
+    <button class="tab-btn" data-mode="splat" type="button">
+      <span>底层 WebGL2 EWA 3DGS 高斯泼溅</span><kbd>5</kbd>
+    </button>
+  </div>
+
+  <div class="explain-box" id="explain-box"></div>
+
+  <div class="action-row">
+    <button class="act-btn" id="btn-trigger" type="button">释放冲击 [Space]</button>
+    <button class="act-btn" id="btn-reset" type="button">重置当前场景 [R]</button>
+  </div>
+  <div class="action-row" style="margin-bottom:8px">
+    <button class="act-btn warn" id="btn-coarse" type="button">大步长压测 (20Hz): 关</button>
+    <button class="act-btn" id="btn-extra" type="button">发射重锤炮弹 [F]</button>
+  </div>
+
+  <div class="stats" id="stats"></div>
+</div>
+
+<div class="hint" id="hint-bar">
+  <b>空格键</b> 触发极限压测动作 · <b>F / 点击场景</b> 发射重球或激浪 · <b>鼠标拖拽</b> 环绕观察
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  AvbdRigidWorld,
+  AvbdRagdollBridge,
+  ConvexPolyhedron3D,
+  createCapeMeshCloth,
+  createRopeChainCloth,
+  FlipFluid,
+  ScreenSpaceFluidRenderer,
+  GaussianSplatRenderer,
+} from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, autoResize, LOOK_PRESETS } from "./shared/look.js";
+
+// ============================================================================
+// 1. Renderer, Studio HDR Sky & Crisp Shadowed Arena
+// ============================================================================
+// No MSAA on the default framebuffer: the SSFR water pass grabs the on-screen colour for refraction, which needs a
+// non-multisampled destination. The SSFR and 3DGS passes draw straight to the canvas after the scene, so this page
+// keeps its own output path (no HDR post stack).
+const LOOK = "studio";
+const renderer = createRenderer({ preset: LOOK, antialias: false, exposure: 1.06 });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, LOOK, { fog: { density: 0.018 }, size: 512 });
+
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 140);
+camera.position.set(0.5, 5.2, 13.8);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.485;
+controls.target.set(0, 2.2, 0);
+
+addLights(scene, { preset: LOOK, shadowExtent: 14, scale: 1.6, target: [0, 1, 0] });
+
+// Visual floor only: every arena's collider is the solver's analytic `groundY: 0` plane.
+addGround(scene, { preset: LOOK, radius: 42, gridSpacing: 1 });
+
+// Sky tint the SSFR water reflects (linear RGB), derived from the studio horizon and lifted so the surface stays
+// readable against the dark backdrop.
+const skyHorizon = new THREE.Color(LOOK_PRESETS[LOOK].sky.horizon);
+const SSFR_SKY = { skyZenith: skyHorizon.clone().multiplyScalar(1.5).toArray(), skyHorizon: skyHorizon.clone().multiplyScalar(4).toArray() };
+
+// Shared materials
+const matWood = new THREE.MeshStandardMaterial({ color: 0xd99b52, roughness: 0.62, metalness: 0.08 });
+const matLightBox = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.45, metalness: 0.18 });
+const matHeavyIron = new THREE.MeshStandardMaterial({
+  color: 0x2a2f3a, roughness: 0.26, metalness: 0.92,
+  emissive: new THREE.Color(0x661a05), emissiveIntensity: 0.55,
+});
+const matLink = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.32, metalness: 0.85 });
+const matArmor = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.30, metalness: 0.82 });
+const matWeapon = new THREE.MeshStandardMaterial({
+  color: 0xfbbf24, roughness: 0.25, metalness: 0.88,
+  emissive: new THREE.Color(0x9a3412), emissiveIntensity: 0.45,
+});
+const matCape = new THREE.MeshStandardMaterial({
+  color: 0xdc2626, roughness: 0.52, metalness: 0.12, side: THREE.DoubleSide,
+});
+
+const arenaRoot = new THREE.Group();
+scene.add(arenaRoot);
+
+function clearArenaRoot() {
+  while (arenaRoot.children.length > 0) {
+    const ch = arenaRoot.children.pop();
+    ch.traverse?.((o) => {
+      if (o.userData?.ownGeo) o.geometry?.dispose();
+    });
+  }
+}
+
+// ============================================================================
+// MODE 1: AVBD 6x6 Rigid Body + 1000:1 Mass-Ratio Chain & Box Stack
+// ============================================================================
+let avbdState = null;
+
+function buildAvbdArena() {
+  clearArenaRoot();
+  const world = new AvbdRigidWorld({
+    gravity: [0, -9.81, 0],
+    groundY: 0,
+    iterations: 16,
+    postStabilizeIterations: 2,
+  });
+
+  // 1. Overhead Gantry Frame (visual)
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.28, 0.35), matLink);
+  beam.position.set(-2.2, 6.9, 0);
+  beam.castShadow = true;
+  arenaRoot.add(beam);
+
+  // 2. 1000:1 Mass Ratio Pendulum: Six 1.0 kg chain links holding a 1000.0 kg iron wrecking ball!
+  const anchorX = -2.2, anchorY = 6.75, anchorZ = 0;
+  const linkCount = 6;
+  const linkLen = 0.52;
+  let prevBody = null;
+  for (let i = 0; i < linkCount; i++) {
+    const lx = anchorX - (i + 0.5) * linkLen * 0.82;
+    const ly = anchorY - (i + 0.5) * linkLen * 0.56;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, linkLen, 0.16), matLink);
+    mesh.userData.ownGeo = true;
+    mesh.castShadow = true;
+    arenaRoot.add(mesh);
+
+    const link = world.addBody({
+      shape: "box",
+      position: [lx, ly, anchorZ],
+      halfExtents: [0.08, linkLen * 0.5, 0.08],
+      mass: 1.0, // 1 kg light link!
+      collisionGroup: 2,
+      collisionMask: 1, // links collide with environment/crates, not adjacent chain links
+      mesh,
+    });
+
+    if (i === 0) {
+      world.addJoint({
+        bodyA: link,
+        bodyB: null,
+        anchorA: [0, linkLen * 0.48, 0],
+        anchorB: [anchorX, anchorY, anchorZ],
+      });
+    } else {
+      world.addJoint({
+        bodyA: prevBody,
+        bodyB: link,
+        anchorA: [0, -linkLen * 0.48, 0],
+        anchorB: [0, linkLen * 0.48, 0],
+      });
+    }
+    prevBody = link;
+  }
+
+  // 1000 kg Giant Iron Wrecking Ball attached to the 1 kg chain!
+  const ballRadius = 0.72;
+  const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(ballRadius, 28, 20), matHeavyIron);
+  ballMesh.userData.ownGeo = true;
+  ballMesh.castShadow = true;
+  arenaRoot.add(ballMesh);
+
+  const wreckingBall = world.addBody({
+    shape: "sphere",
+    position: [prevBody.px - 0.55, prevBody.py - 0.55, anchorZ],
+    radius: ballRadius,
+    mass: 1000.0, // 1000:1 mass ratio vs 1 kg chain links & 1 kg crates!
+    friction: 0.5,
+    restitution: 0.18,
+    mesh: ballMesh,
+  });
+  world.addJoint({
+    bodyA: prevBody,
+    bodyB: wreckingBall,
+    anchorA: [0, -linkLen * 0.48, 0],
+    anchorB: [0, ballRadius * 0.95, 0],
+  });
+
+  // 3. Destructible Wall/Tower of twenty-four 1.0 kg Wooden Crates in the swing path!
+  const boxGeo = new THREE.BoxGeometry(0.66, 0.66, 0.66);
+  for (let row = 0; row < 6; row++) {
+    for (let col = 0; col < 4; col++) {
+      const m = new THREE.Mesh(boxGeo, (row + col) % 2 === 0 ? matWood : matLightBox);
+      m.castShadow = m.receiveShadow = true;
+      arenaRoot.add(m);
+      world.addBody({
+        shape: "box",
+        position: [0.45 + (row % 2) * 0.04, 0.33 + row * 0.662, (col - 1.5) * 0.70],
+        halfExtents: [0.33, 0.33, 0.33],
+        mass: 1.0, // 1 kg crate!
+        friction: 0.62,
+        mesh: m,
+      });
+    }
+  }
+
+  // 4. Direct Static Proof Pedestal on the right: Three 1.0 kg blue crates topped by a 500 kg Iron Anvil!
+  for (let k = 0; k < 3; k++) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.52, 0.95), matLightBox);
+    m.userData.ownGeo = true;
+    m.castShadow = m.receiveShadow = true;
+    arenaRoot.add(m);
+    world.addBody({
+      shape: "box",
+      position: [4.2, 0.26 + k * 0.522, -1.2],
+      halfExtents: [0.475, 0.26, 0.475],
+      mass: 1.0,
+      friction: 0.75,
+      mesh: m,
+    });
+  }
+  const anvilMesh = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.75, 1.25), matHeavyIron);
+  anvilMesh.userData.ownGeo = true;
+  anvilMesh.castShadow = anvilMesh.receiveShadow = true;
+  arenaRoot.add(anvilMesh);
+  const anvil = world.addBody({
+    shape: "box",
+    position: [4.2, 3 * 0.522 + 0.38, -1.2],
+    halfExtents: [0.625, 0.375, 0.625],
+    mass: 500.0, // 500:1 heavy block sitting directly on 1 kg boxes!
+    friction: 0.75,
+    mesh: anvilMesh,
+  });
+
+  world.syncMeshes();
+  avbdState = { world, wreckingBall, anvil };
+}
+
+function fireCannonball() {
+  if (!avbdState) return;
+  const r = 0.46;
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 16), matHeavyIron);
+  mesh.userData.ownGeo = true;
+  mesh.castShadow = true;
+  arenaRoot.add(mesh);
+
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const spawn = camera.position.clone().addScaledVector(dir, 2.2);
+  spawn.y = Math.max(1.0, spawn.y);
+
+  avbdState.world.addBody({
+    shape: "sphere",
+    position: [spawn.x, spawn.y, spawn.z],
+    velocity: [dir.x * 19, dir.y * 19 + 2.2, dir.z * 19],
+    radius: r,
+    mass: 300.0,
+    restitution: 0.2,
+    mesh,
+  });
+}
+
+// ============================================================================
+// MODE 2: VBD + OGC Zero-Penetration Hero Cape & Whip Rope (High-Speed Dash!)
+// ============================================================================
+let clothState = null;
+
+function buildClothArena() {
+  clearArenaRoot();
+  const heroGroup = new THREE.Group();
+  arenaRoot.add(heroGroup);
+
+  // Visual mannequin parts matching exact capsule colliders
+  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 16), matArmor);
+  const torsoMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.62, 12, 20), matArmor);
+  const thighLMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.52, 10, 16), matLink);
+  const thighRMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.52, 10, 16), matLink);
+  const weaponMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 1.85, 10, 16), matWeapon);
+  weaponMesh.rotation.z = Math.PI / 2;
+  for (const m of [headMesh, torsoMesh, thighLMesh, thighRMesh, weaponMesh]) {
+    m.userData.ownGeo = true;
+    m.castShadow = m.receiveShadow = true;
+    heroGroup.add(m);
+  }
+
+  // Create 16x20 VBD+OGC Hero Cape
+  const { cloth: cape, geometry: capeGeo, cols } = createCapeMeshCloth({
+    cols: 16,
+    rows: 20,
+    topWidth: 0.64,
+    bottomWidth: 1.32,
+    length: 1.58,
+    origin: [0, 1.58, -0.18],
+    iterations: 9,
+    substeps: 3,
+    contactOffset: 0.028,
+    ogcShellMargin: 0.04,
+    wind: [0, 0.4, -1.8],
+    groundY: 0,
+    acceleration: { mode: "paa", window: 2, period: 6, rho: 0.9 },
+  });
+  const capeMesh = new THREE.Mesh(capeGeo, matCape);
+  capeMesh.userData.ownGeo = true;
+  capeMesh.castShadow = capeMesh.receiveShadow = true;
+  arenaRoot.add(capeMesh);
+
+  // Create VBD+OGC Golden Whip / Tassel Rope attached to spinning halberd tip
+  const rope = createRopeChainCloth({
+    segments: 20,
+    start: [0.9, 1.35, 0.2],
+    end: [0.9, 0.25, -0.8],
+    iterations: 8,
+    substeps: 3,
+    contactOffset: 0.025,
+    groundY: 0,
+  });
+  const ropeGeo = new THREE.BufferGeometry();
+  const ropeVerts = new Float32Array(rope.vertexCount * 3);
+  ropeGeo.setAttribute("position", new THREE.BufferAttribute(ropeVerts, 3).setUsage(THREE.DynamicDrawUsage));
+  const ropeLine = new THREE.Line(ropeGeo, new THREE.LineBasicMaterial({ color: 0xfacc15 }));
+  ropeLine.userData.ownGeo = true;
+  arenaRoot.add(ropeLine);
+
+  // Register character body & weapon capsule colliders on BOTH cape and rope
+  for (const solver of [cape, rope]) {
+    solver.addSphereCollider({ id: "head", center: [0, 1.82, 0], radius: 0.23 });
+    solver.addCapsuleCollider({ id: "torso", a: [0, 0.96, 0], b: [0, 1.56, 0], radius: 0.30 });
+    solver.addCapsuleCollider({ id: "hipBack", a: [-0.18, 0.86, -0.08], b: [0.18, 0.86, -0.08], radius: 0.24 });
+    solver.addCapsuleCollider({ id: "thighL", a: [-0.18, 0.32, 0], b: [-0.18, 0.84, 0], radius: 0.17 });
+    solver.addCapsuleCollider({ id: "thighR", a: [0.18, 0.32, 0], b: [0.18, 0.84, 0], radius: 0.17 });
+    solver.addCapsuleCollider({ id: "weapon", a: [-0.9, 1.25, 0.35], b: [0.9, 1.25, 0.35], radius: 0.11 });
+  }
+
+  clothState = {
+    cape,
+    rope,
+    ropeGeo,
+    cols,
+    heroX: 0,
+    heroZ: 0,
+    heroYaw: 0,
+    dashTimer: 0,
+    dashDir: 1,
+    spinBoost: 0,
+    simT: 0,
+    meshes: { headMesh, torsoMesh, thighLMesh, thighRMesh, weaponMesh },
+    maxPenEver: 0,
+  };
+  stepClothChoreography(0);
+}
+
+function stepClothChoreography(dt) {
+  if (!clothState) return;
+  const st = clothState;
+  st.simT += dt;
+
+  // High-speed dash-and-hard-stop impulse when triggered (`26 m/s` burst + sudden reversal!)
+  let speed = 3.2;
+  if (st.dashTimer > 0) {
+    st.dashTimer = Math.max(0, st.dashTimer - dt);
+    // Fast forward burst in first half, sudden hard stop + backstep in second half!
+    speed = st.dashTimer > 0.26 ? 25.0 * st.dashDir : -9.5 * st.dashDir;
+    st.heroZ = THREE.MathUtils.clamp(st.heroZ + speed * dt, -4.6, 4.6);
+  } else {
+    // Continuous agile figure-8 combat footwork
+    const prevZ = st.heroZ, prevX = st.heroX;
+    st.heroX = Math.sin(st.simT * 1.9) * 2.6;
+    st.heroZ = Math.sin(st.simT * 3.8) * 1.65;
+    if (dt > 1e-4) {
+      const vx = (st.heroX - prevX) / dt, vz = (st.heroZ - prevZ) / dt;
+      if (Math.hypot(vx, vz) > 0.2) st.heroYaw = Math.atan2(vx, vz);
+    }
+  }
+
+  if (st.spinBoost > 0) {
+    st.spinBoost = Math.max(0, st.spinBoost - dt);
+    st.heroYaw += dt * 15.5;
+  }
+
+  const cy = Math.cos(st.heroYaw), sy = Math.sin(st.heroYaw);
+  const toWorld = (lx, ly, lz) => [
+    st.heroX + lx * cy + lz * sy,
+    ly,
+    st.heroZ - lx * sy + lz * cy,
+  ];
+
+  // Update collar pins along hero's shoulders
+  for (let c = 0; c < st.cols; c++) {
+    const u = c / (st.cols - 1);
+    const p = toWorld((u - 0.5) * 0.64, 1.57, -0.17);
+    st.cape.movePin(c, p[0], p[1], p[2]);
+  }
+
+  // Stride leg swing
+  const stride = Math.sin(st.simT * 9.5) * 0.34;
+  const headW = toWorld(0, 1.84, 0.02);
+  const torsoA = toWorld(0, 0.96, 0), torsoB = toWorld(0, 1.56, 0);
+  const hipA = toWorld(-0.18, 0.86, -0.07), hipB = toWorld(0.18, 0.86, -0.07);
+  const lKnee = toWorld(-0.19, 0.32, stride), lHip = toWorld(-0.19, 0.86, 0);
+  const rKnee = toWorld(0.19, 0.32, -stride), rHip = toWorld(0.19, 0.86, 0);
+
+  // Sweeping halberd polearm that swings right behind the back across the cape!
+  const wAngle = st.simT * 4.4;
+  const wA = toWorld(Math.cos(wAngle) * -0.95, 1.18 + Math.sin(wAngle * 2) * 0.18, Math.sin(wAngle) * -0.95);
+  const wB = toWorld(Math.cos(wAngle) * 0.95, 1.24 - Math.sin(wAngle * 2) * 0.18, Math.sin(wAngle) * 0.95);
+  st.rope.movePin(0, wB[0], wB[1], wB[2]);
+
+  for (const solver of [st.cape, st.rope]) {
+    solver.updateCollider("head", headW);
+    solver.updateCollider("torso", torsoA, torsoB);
+    solver.updateCollider("hipBack", hipA, hipB);
+    solver.updateCollider("thighL", lKnee, lHip);
+    solver.updateCollider("thighR", rKnee, rHip);
+    solver.updateCollider("weapon", wA, wB);
+  }
+
+  // Step VBD + OGC solvers
+  if (dt > 0) {
+    st.cape.step(dt);
+    st.rope.step(dt);
+  }
+
+  // Copy rope positions to line geometry
+  const rArr = st.ropeGeo.attributes.position.array;
+  for (let i = 0; i < rArr.length; i++) rArr[i] = st.rope.pos[i];
+  st.ropeGeo.attributes.position.needsUpdate = true;
+
+  // Sync visual mannequin meshes
+  const { headMesh, torsoMesh, thighLMesh, thighRMesh, weaponMesh } = st.meshes;
+  headMesh.position.set(...headW);
+  torsoMesh.position.set((torsoA[0] + torsoB[0]) * 0.5, 1.26, (torsoA[2] + torsoB[2]) * 0.5);
+  torsoMesh.rotation.set(0, st.heroYaw, 0);
+
+  const placeCapsuleMesh = (mesh, a, b) => {
+    mesh.position.set((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5);
+    const dir = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize();
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  };
+  placeCapsuleMesh(thighLMesh, lKnee, lHip);
+  placeCapsuleMesh(thighRMesh, rKnee, rHip);
+  placeCapsuleMesh(weaponMesh, wA, wB);
+}
+
+// ============================================================================
+// MODE 3: ST-FLIP Large-Step 3D Fluid Wave Tank + Two-Way Rigid Body Coupling
+// ============================================================================
+let fluidState = null;
+
+function buildFluidArena() {
+  clearArenaRoot();
+  const boundsMin = [-4.8, 0.05, -2.8];
+  const boundsMax = [4.8, 5.2, 2.8];
+
+  // Glass tank frame
+  const tankW = boundsMax[0] - boundsMin[0];
+  const tankH = boundsMax[1] - boundsMin[1];
+  const tankD = boundsMax[2] - boundsMin[2];
+  const tankBox = new THREE.BoxGeometry(tankW, tankH, tankD);
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(tankBox),
+    new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 }),
+  );
+  edges.position.set(0, boundsMin[1] + tankH * 0.5, 0);
+  edges.userData.ownGeo = true;
+  arenaRoot.add(edges);
+  tankBox.dispose();
+
+  // ST-FLIP (Braun et al. 2026) MAC-grid FLIP with PCG projection, two-way coupled with the AVBD bodies below.
+  // 0.45 m cells (≈8.4k particles) keep the coupled fluid step within a 60 Hz frame on the CPU.
+  const fluid = FlipFluid.fromBounds({
+    boundsMin,
+    boundsMax,
+    cellSize: 0.45,
+    maxParticles: 10000,
+    method: "stflip",
+    fluidDensity: 1000,
+  });
+  // Spawn asymmetric dam-break + deep basin wave column (8 particles per cell)!
+  fluid.addParticleBox([-4.6, 0.12, -2.6], [0.6, 2.85, 2.6]);
+  fluid.addParticleBox([0.6, 0.12, -2.6], [4.6, 1.15, 2.6]);
+
+  const pGeo = new THREE.SphereGeometry(1, 8, 6);
+  const pMat = new THREE.MeshStandardMaterial({ roughness: 0.15, metalness: 0.08 });
+  const pMesh = new THREE.InstancedMesh(pGeo, pMat, fluid.maxParticles);
+  pMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  pMesh.userData.ownGeo = true;
+  pMesh.castShadow = false;
+  pMesh.receiveShadow = true;
+  // Initialize instanceColor buffer
+  pMesh.setColorAt(0, new THREE.Color(1, 1, 1));
+  arenaRoot.add(pMesh);
+
+  // Coupled AVBD rigid world inside the wave tank (buoyant wooden crates + heavy iron boulders!)
+  const rWorld = new AvbdRigidWorld({
+    gravity: [0, -9.81, 0],
+    groundY: boundsMin[1],
+    iterations: 12,
+  });
+  // Invisible tank walls via static boxes
+  rWorld.addBody({ shape: "box", position: [-5.1, 2.6, 0], halfExtents: [0.3, 3.0, 3.2], mass: 0 });
+  rWorld.addBody({ shape: "box", position: [5.1, 2.6, 0], halfExtents: [0.3, 3.0, 3.2], mass: 0 });
+  rWorld.addBody({ shape: "box", position: [0, 2.6, -3.1], halfExtents: [5.2, 3.0, 0.3], mass: 0 });
+  rWorld.addBody({ shape: "box", position: [0, 2.6, 3.1], halfExtents: [5.2, 3.0, 0.3], mass: 0 });
+  // Lid: the fluid domain is a closed box (its top is a wall for the water), and the impulse throws water up to the
+  // tank top; the crates ride that water (their peaks stay below its ballistic apex), so they get the same closed lid.
+  rWorld.addBody({ shape: "box", position: [0, boundsMax[1] + 0.3, 0], halfExtents: [5.2, 0.3, 3.2], mass: 0 });
+
+  // 3 buoyant wooden crates (`mass = 45 kg` for `0.64m^3` -> density ~70 kg/m^3 << 1000 kg/m^3 water, floats!)
+  for (let i = 0; i < 3; i++) {
+    const cm = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.52, 0.75), matWood);
+    cm.userData.ownGeo = true;
+    cm.castShadow = cm.receiveShadow = true;
+    arenaRoot.add(cm);
+    rWorld.addBody({
+      shape: "box",
+      position: [1.4 + i * 1.1, 1.55 + i * 0.25, (i - 1) * 0.85],
+      halfExtents: [0.375, 0.26, 0.375],
+      mass: 45,
+      linearDamping: 0.35,
+      angularDamping: 0.65,
+      mesh: cm,
+    });
+  }
+
+  fluid.syncInstancedMesh(pMesh);
+  rWorld.syncMeshes();
+  const ssfr = new ScreenSpaceFluidRenderer(renderer, {
+    maxParticles: fluid.maxParticles,
+    particleRadius: 0.30,
+    filterRadius: 10.0,
+    sigmaDepth: 0.24,
+    bilateralPasses: 2,
+    preset: "water",
+    ...SSFR_SKY,
+  });
+  // Hide discrete sphere mesh whenever raw WebGL2 SSFR surface renderer is active!
+  pMesh.visible = !ssfr.supported;
+  fluidState = { fluid, rWorld, pMesh, ssfr, useSsfr: ssfr.supported, stepOpts: { rigidWorld: rWorld } };
+}
+
+function dropBoulderIntoTank() {
+  if (!fluidState) return;
+  const r = 0.56;
+  const bm = new THREE.Mesh(new THREE.SphereGeometry(r, 22, 16), matHeavyIron);
+  bm.userData.ownGeo = true;
+  bm.castShadow = true;
+  arenaRoot.add(bm);
+  fluidState.rWorld.addBody({
+    shape: "sphere",
+    position: [(Math.random() - 0.5) * 3.0, 4.4, (Math.random() - 0.5) * 1.6],
+    velocity: [0, -7.5, 0],
+    radius: r,
+    mass: 1500,
+    mesh: bm,
+  });
+}
+
+// ============================================================================
+// MODE 4: GJK/EPA Convex Hulls + Real-Time 3D Voronoi Pillar Fracture + Ragdoll
+// ============================================================================
+let fractureState = null;
+const matStoneShard = new THREE.MeshStandardMaterial({
+  color: 0x94a3b8, roughness: 0.65, metalness: 0.14, flatShading: true,
+});
+
+function buildFractureArena() {
+  clearArenaRoot();
+  const world = new AvbdRigidWorld({
+    gravity: [0, -9.81, 0],
+    groundY: 0,
+    iterations: 16,
+    postStabilizeIterations: 2,
+  });
+
+  // 2 destructible 3D convex stone pillars (`ConvexPolyhedron3D.fromCylinder`)
+  const pillars = [];
+  for (const px of [-1.8, 1.8]) {
+    const hull = ConvexPolyhedron3D.fromCylinder(0.56, 0.64, 3.2, 8);
+    hull.recenterToCentroid();
+    const geo = hull.toBufferGeometry();
+    const mesh = new THREE.Mesh(geo, matStoneShard);
+    mesh.userData.ownGeo = true;
+    mesh.castShadow = mesh.receiveShadow = true;
+    arenaRoot.add(mesh);
+
+    const pBody = world.addBody({
+      shape: "convex",
+      convexHull: hull,
+      position: [px, 1.6, 0],
+      mass: 260,
+      friction: 0.72,
+      mesh,
+    });
+    pillars.push(pBody);
+  }
+
+  // Articulated 11-body Humanoid Sentinel standing in the middle via Active Ragdoll PD motors!
+  const ragdoll = new AvbdRagdollBridge(world, {
+    origin: [0, 0.05, 0.6],
+    scale: 1.05,
+    totalMass: 78,
+    motorStiffness: 160,
+    scene: arenaRoot,
+    primaryMaterial: matArmor,
+    accentMaterial: matLink,
+  });
+
+  world.syncMeshes();
+  fractureState = { world, pillars, ragdoll, shatteredCount: 0, shardCount: 0 };
+}
+
+function triggerVoronoiSmash() {
+  if (!fractureState) return;
+  const st = fractureState;
+  const intact = st.pillars.find((p) => !p.disabled);
+  if (intact) {
+    const impact = [intact.px + (intact.px < 0 ? -0.45 : 0.45), 1.5, 0.35];
+    const shards = st.world.shatterBodyVoronoi(intact, {
+      impactWorldPoint: impact,
+      shardCount: 14,
+      blastSpeed: 4.8,
+      createShardMesh: (pc) => {
+        const m = new THREE.Mesh(pc.geometry, matStoneShard);
+        m.userData.ownGeo = true;
+        m.castShadow = m.receiveShadow = true;
+        arenaRoot.add(m);
+        return m;
+      },
+    });
+    st.shatteredCount++;
+    st.shardCount += shards.length;
+  }
+  // Blast the Active-Ragdoll sentinel into full limp ragdoll flight!
+  st.ragdoll.applyCombatHit("chest", [(Math.random() - 0.5) * 180, 190, -340], { goLimp: true });
+}
+
+// ============================================================================
+// MODE 5: Raw WebGL2 EWA 3D Gaussian Splatting + 16-bit Radix Sort
+// ============================================================================
+let splatState = null;
+
+function buildSplatArena() {
+  clearArenaRoot();
+  const splats = new GaussianSplatRenderer(renderer, { maxSplats: 4096, additive: false });
+  const total = 3200;
+  const baseAngles = new Float32Array(total);
+  const baseRadii = new Float32Array(total);
+  const baseHeights = new Float32Array(total);
+
+  for (let i = 0; i < total; i++) {
+    const u = i / total;
+    // Spiral arcane vortex + central crystalline core + outer ring
+    const ring = i < 600 ? 0 : i < 2200 ? 1 : 2;
+    let a = u * Math.PI * 34;
+    let rad, y, sx, sy, sz, col, op, boost = 0;
+
+    if (ring === 0) {
+      // Inner molten core
+      const th = Math.acos(1 - 2 * ((i * 0.618034) % 1));
+      rad = 0.25 + 0.55 * ((i * 0.381966) % 1);
+      y = 2.1 + Math.cos(th) * rad;
+      rad = Math.sin(th) * rad;
+      sx = sy = sz = 0.055;
+      col = [1.0, 0.65, 0.22];
+      op = 0.55;
+      boost = 0.45;
+    } else if (ring === 1) {
+      // Anisotropic elongated ribbon splats spiraling upward
+      const t = (i - 600) / 1600;
+      rad = 0.8 + t * 2.4;
+      y = 0.45 + (1 - t) * 3.1 + Math.sin(a * 3) * 0.18;
+      sx = 0.11; sy = 0.032; sz = 0.042;
+      col = [0.18 + 0.82 * (1 - t), 0.52 + 0.3 * t, 0.98];
+      op = 0.48;
+      boost = 0.22;
+    } else {
+      // Ground arcane sigil ring
+      rad = 2.8 + ((i * 0.7548) % 1) * 1.1;
+      y = 0.12 + Math.sin(a * 5) * 0.06;
+      sx = 0.085; sy = 0.022; sz = 0.055;
+      col = [0.35, 0.88, 0.42];
+      op = 0.42;
+      boost = 0.18;
+    }
+
+    baseAngles[i] = a;
+    baseRadii[i] = rad;
+    baseHeights[i] = y;
+    const halfYaw = -a * 0.5;
+    splats.setSplat(i, {
+      pos: [Math.cos(a) * rad, y, Math.sin(a) * rad],
+      scale: [sx, sy, sz],
+      quat: [0, Math.sin(halfYaw), 0, Math.cos(halfYaw)],
+      color: col,
+      opacity: op,
+      emissiveBoost: boost,
+    });
+  }
+  splats.uploadSplats();
+  splatState = { splats, total, baseAngles, baseRadii, baseHeights, simT: 0, pulse: 0 };
+}
+
+function stepSplatField(dt) {
+  if (!splatState) return;
+  const st = splatState;
+  st.simT += dt;
+  st.pulse = Math.max(0, st.pulse - dt * 1.8);
+  const co = st.splats.centerOpacityData;
+  const boostR = 1 + st.pulse * 0.42;
+
+  for (let i = 600; i < 2200; i++) {
+    const a = st.baseAngles[i] + st.simT * (1.25 + (i % 7) * 0.08);
+    const r = st.baseRadii[i] * boostR;
+    const o4 = i * 4;
+    co[o4] = Math.cos(a) * r;
+    co[o4 + 1] = st.baseHeights[i] + Math.sin(st.simT * 2.4 + i * 0.05) * 0.14;
+    co[o4 + 2] = Math.sin(a) * r;
+  }
+  st.splats.uploadSplats(true);
+}
+
+// ============================================================================
+// UI Mode Switching, Plain-Chinese Explanations & Live Telemetry
+// ============================================================================
+const EXPLAINS = {
+  avbd: {
+    text: "<b>这步干啥：</b>用 6×6 分块黑塞矩阵 + 增广拉格朗日乘子解刚体接触与关节。<br><b>修掉什么毛病：</b>1 kg 细铁链吊着 <b>1000 kg</b> 大铁球不拉长，右边的 <b>500 kg</b> 铁砧压在 <b>1 kg</b> 蓝箱子上不塌不抖。",
+    trigger: "拉起大铁球砸塔 [Space]",
+    extra: "发射 300kg 炮弹 [F]",
+    cam: [0.6, 4.8, 12.6],
+    target: [0.8, 2.3, 0],
+  },
+  cloth: {
+    text: "<b>这步干啥：</b>每个布料顶点解 3×3 局部牛顿步（VBD），并用偏移接触安全半径（OGC）锁死每步最大内移量。<br><b>修掉什么毛病：</b>角色 <b>25 m/s</b> 瞬移急停、挥舞长戟横扫后背，披风贴腿飞扬但<b>绝不穿进大腿半毫米</b>。",
+    trigger: "25m/s 急停冲刺 [Space]",
+    extra: "旋风挥戟转身 [F]",
+    cam: [-3.6, 2.5, 5.8],
+    target: [0, 1.1, 0.4],
+  },
+  fluid: {
+    text: "<b>这步干啥：</b>ST-FLIP 混合流体算粒子运动，再用<b>原生 WebGL2 屏幕空间流体渲染（SSFR）</b>做视空间球面深度、双边滤波平滑、法线重建和 Beer-Lambert 吸收折射。<br><b>修掉什么毛病：</b>彻底去掉粒子“豆子颗粒感”，直接化成通透折射的连续水浪！",
+    trigger: "掀起池底巨浪 [Space]",
+    extra: "砸下 1500kg 巨石 [F]",
+    cam: [0.4, 4.6, 10.6],
+    target: [0, 1.8, 0],
+  },
+  fracture: {
+    text: "<b>这步干啥：</b>撞击瞬间用 <b>3D Voronoi 半空间平面切割</b>把石柱实时切成严丝合缝的凸多面体，靠 <b>GJK+EPA</b> 算碎块碰撞，中间守卫用<b>锥形限位布娃娃</b>驱动。<br><b>修掉什么毛病：</b>不用预制死板的破片动画，每锤碎法都真实守恒，膝盖手肘绝不反折脱臼。",
+    trigger: "重锤震碎石柱+击飞守卫 [Space]",
+    extra: "发射 300kg 破城铁球 [F]",
+    cam: [0.0, 3.8, 9.8],
+    target: [0, 1.5, 0.2],
+  },
+  splat: {
+    text: "<b>这步干啥：</b>纯手写 <b>WebGL2 (#version 300 es) EWA 三维高斯泼溅</b>：算 3D 协方差透视雅可比投影与 2×2 特征分解，CPU 端跑 O(N) 16 位双趟基数排序。<br><b>修掉什么毛病：</b>零神经网络黑盒，几千个各向异性体积光斑半透明严丝合缝无闪烁。",
+    trigger: "爆发星璇脉冲 [Space]",
+    extra: "切换混合模式 [F]",
+    cam: [0.0, 3.6, 7.6],
+    target: [0, 1.7, 0],
+  },
+};
+
+let currentMode = "avbd";
+let coarseStepMode = false;
+let coarseAcc = 0;
+
+const explainEl = document.getElementById("explain-box");
+const statsEl = document.getElementById("stats");
+const btnTrigger = document.getElementById("btn-trigger");
+const btnExtra = document.getElementById("btn-extra");
+const btnCoarse = document.getElementById("btn-coarse");
+
+function switchMode(mode) {
+  if (fluidState?.ssfr) fluidState.ssfr.dispose();
+  if (splatState?.splats) splatState.splats.dispose();
+  currentMode = mode;
+  avbdState = null;
+  clothState = null;
+  fluidState = null;
+  fractureState = null;
+  splatState = null;
+
+  const cfg = EXPLAINS[mode];
+  explainEl.innerHTML = cfg.text;
+  btnTrigger.textContent = cfg.trigger;
+  btnExtra.textContent = cfg.extra;
+  camera.position.set(...cfg.cam);
+  controls.target.set(...cfg.target);
+  controls.update();
+
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === mode);
+  });
+
+  if (mode === "avbd") buildAvbdArena();
+  else if (mode === "cloth") buildClothArena();
+  else if (mode === "fluid") buildFluidArena();
+  else if (mode === "fracture") buildFractureArena();
+  else if (mode === "splat") buildSplatArena();
+}
+
+function triggerPrimaryAction() {
+  if (currentMode === "avbd" && avbdState) {
+    avbdState.world.applyImpulse(avbdState.wreckingBall, 13500, 2600, 0);
+  } else if (currentMode === "cloth" && clothState) {
+    clothState.dashDir = clothState.heroZ > 0 ? -1 : 1;
+    clothState.dashTimer = 0.52;
+  } else if (currentMode === "fluid" && fluidState) {
+    fluidState.fluid.applyWaveImpulse([-3.2, 1.1, 0], [12.5, 6.2, 0], 2.5);
+  } else if (currentMode === "fracture" && fractureState) {
+    triggerVoronoiSmash();
+  } else if (currentMode === "splat" && splatState) {
+    splatState.pulse = 1.0;
+  }
+}
+
+function triggerExtraAction() {
+  if (currentMode === "avbd") fireCannonball();
+  else if (currentMode === "cloth" && clothState) clothState.spinBoost = 0.65;
+  else if (currentMode === "fluid") dropBoulderIntoTank();
+  else if (currentMode === "fracture" && fractureState) {
+    const r = 0.42;
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 16), matHeavyIron);
+    mesh.userData.ownGeo = true;
+    mesh.castShadow = true;
+    arenaRoot.add(mesh);
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    const spawn = camera.position.clone().addScaledVector(dir, 2.0);
+    fractureState.world.addBody({
+      shape: "sphere",
+      position: [spawn.x, Math.max(0.8, spawn.y), spawn.z],
+      velocity: [dir.x * 22, dir.y * 22 + 1.5, dir.z * 22],
+      radius: r,
+      mass: 300,
+      mesh,
+    });
+  } else if (currentMode === "splat" && splatState) {
+    splatState.splats.additive = !splatState.splats.additive;
+  }
+}
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => switchMode(btn.dataset.mode));
+});
+btnTrigger.addEventListener("click", triggerPrimaryAction);
+btnExtra.addEventListener("click", triggerExtraAction);
+document.getElementById("btn-reset").addEventListener("click", () => switchMode(currentMode));
+btnCoarse.addEventListener("click", () => {
+  coarseStepMode = !coarseStepMode;
+  btnCoarse.classList.toggle("on", coarseStepMode);
+  btnCoarse.textContent = coarseStepMode ? "大步长压测 (20Hz): 开" : "大步长压测 (20Hz): 关";
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Digit1") switchMode("avbd");
+  else if (e.code === "Digit2") switchMode("cloth");
+  else if (e.code === "Digit3") switchMode("fluid");
+  else if (e.code === "Digit4") switchMode("fracture");
+  else if (e.code === "Digit5") switchMode("splat");
+  else if (e.code === "Space") { e.preventDefault(); triggerPrimaryAction(); }
+  else if (e.code === "KeyF") triggerExtraAction();
+  else if (e.code === "KeyR") switchMode(currentMode);
+});
+
+let downPt = null;
+renderer.domElement.addEventListener("pointerdown", (e) => { downPt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!downPt || Math.hypot(e.clientX - downPt[0], e.clientY - downPt[1]) > 5) return;
+  triggerExtraAction();
+});
+
+autoResize(renderer, camera);
+
+switchMode("avbd");
+// Give the wrecking ball an immediate dramatic initial swing into the 1kg crate tower!
+triggerPrimaryAction();
+
+// ============================================================================
+// Main Simulation & Render Loop
+// ============================================================================
+const clock = new THREE.Clock();
+let solverMs = 0;
+
+function stepActiveWorld(dt) {
+  const t0 = performance.now();
+  if (currentMode === "avbd" && avbdState) {
+    avbdState.world.step(dt);
+  } else if (currentMode === "cloth" && clothState) {
+    stepClothChoreography(dt);
+  } else if (currentMode === "fluid" && fluidState) {
+    fluidState.fluid.step(dt, fluidState.stepOpts);
+    fluidState.rWorld.step(dt);
+    if (!fluidState.useSsfr) fluidState.fluid.syncInstancedMesh(fluidState.pMesh);
+  } else if (currentMode === "fracture" && fractureState) {
+    fractureState.world.step(dt);
+  } else if (currentMode === "splat" && splatState) {
+    stepSplatField(dt);
+  }
+  solverMs = solverMs * 0.85 + (performance.now() - t0) * 0.15;
+}
+
+function renderActiveScene() {
+  renderer.render(scene, camera);
+  if (currentMode === "fluid" && fluidState?.useSsfr) {
+    fluidState.ssfr.render(fluidState.fluid, camera);
+  } else if (currentMode === "splat" && splatState?.splats) {
+    splatState.splats.render(camera);
+  }
+}
+
+function updateStatsHud() {
+  const dtLabel = coarseStepMode ? "50.0ms (20Hz 极限大步长)" : "16.7ms (60Hz)";
+  if (currentMode === "avbd" && avbdState) {
+    const d = avbdState.world.diagnostics();
+    statsEl.innerHTML =
+      `物理步长: <b>${dtLabel}</b> · 耗时: <b>${solverMs.toFixed(2)} ms</b><br>` +
+      `刚体 / 关节 / 接触点: <b>${d.bodyCount} / ${d.jointCount} / ${d.contactCount}</b><br>` +
+      `1000:1 锁链最大拉伸误差: <b>${(d.maxJointError * 1000).toFixed(2)} mm</b><br>` +
+      `最大接触穿透: <b>${(d.maxPenetration * 1000).toFixed(2)} mm</b> · NaN: <span class="ok">${d.hasNaN ? "异常" : "0 (稳如泰山)"}</span>`;
+  } else if (currentMode === "cloth" && clothState) {
+    const p = clothState.cape.measurePenetration();
+    if (p.maxCorePenetration > clothState.maxPenEver) clothState.maxPenEver = p.maxCorePenetration;
+    statsEl.innerHTML =
+      `物理步长: <b>${dtLabel}</b> · 耗时: <b>${solverMs.toFixed(2)} ms</b><br>` +
+      `披风网格: <b>${p.vertexCount} 顶点 / ${clothState.cape.edgeCount} 弹簧</b><br>` +
+      `大腿/躯干/长戟穿模顶点数: <span class="ok">${p.penetratingVertices} / ${p.vertexCount}</span><br>` +
+      `历史最大穿模深度: <span class="ok">${(clothState.maxPenEver * 1000).toFixed(3)} mm</span>`;
+  } else if (currentMode === "fluid" && fluidState) {
+    const d = fluidState.fluid.diagnostics();
+    statsEl.innerHTML =
+      `物理步长: <b>${dtLabel}</b> · 耗时: <b>${solverMs.toFixed(2)} ms</b><br>` +
+      `ST-FLIP 粒子 / 浪花白沫: <b>${d.particleCount} / ${d.foamParticles}</b> · 渲染: <b>${fluidState.useSsfr ? "WebGL2 SSFR 曲面" : "粒子"}</b><br>` +
+      `三维网格: <b>${d.gridDims.join("×")}</b> · 散度残差: <b>${d.maxResidualDivergence.toFixed(3)}</b><br>` +
+      `越界丢失粒子: <span class="ok">${d.outOfBounds}</span> · NaN: <span class="ok">${d.hasNaN ? "异常" : "0 (无条件稳定)"}</span>`;
+  } else if (currentMode === "fracture" && fractureState) {
+    const d = fractureState.world.diagnostics();
+    statsEl.innerHTML =
+      `物理步长: <b>${dtLabel}</b> · 耗时: <b>${solverMs.toFixed(2)} ms</b><br>` +
+      `已碎石柱: <b>${fractureState.shatteredCount}/2</b> · Voronoi 凸碎块: <b>${fractureState.shardCount}</b><br>` +
+      `GJK/EPA 刚体 / 布娃娃关节 / 接触: <b>${d.bodyCount} / ${d.jointCount} / ${d.contactCount}</b><br>` +
+      `最大穿透: <b>${(d.maxPenetration * 1000).toFixed(2)} mm</b> · NaN: <span class="ok">${d.hasNaN ? "异常" : "0"}</span>`;
+  } else if (currentMode === "splat" && splatState) {
+    statsEl.innerHTML =
+      `WebGL2 EWA 3DGS 图元数: <b>${splatState.splats.count}</b><br>` +
+      `排序算法: <b>O(N) 16-bit 双趟基数排序</b> · 耗时: <b>${solverMs.toFixed(2)} ms</b><br>` +
+      `混合管线: <b>${splatState.splats.additive ? "Additive 发光叠加" : "Premultiplied Over 体积透射"}</b>`;
+  }
+}
+
+let frameIdx = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min(0.05, clock.getDelta());
+  if (coarseStepMode) {
+    coarseAcc += rawDt;
+    while (coarseAcc >= 0.05) {
+      stepActiveWorld(0.05);
+      coarseAcc -= 0.05;
+    }
+  } else {
+    stepActiveWorld(1 / 60);
+  }
+  controls.update();
+  renderActiveScene();
+  if ((frameIdx++ & 3) === 0) updateStatsHud();
+}
+animate();
+
+window.__EXAMPLE__ = {
+  THREE,
+  renderer,
+  scene,
+  camera,
+  switchMode,
+  triggerPrimaryAction,
+  triggerExtraAction,
+  stepActiveWorld,
+  renderActiveScene,
+  getState: () => ({ currentMode, avbdState, clothState, fluidState, fractureState, splatState }),
+};
+</script>
+</body>
+</html>

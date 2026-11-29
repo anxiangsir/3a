@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3a.js Example 02 — 3D Vehicle Physics & Offroad Circuit (3a/vehicle)</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23FF4F00'/%3E%3C/svg%3E">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111113; color: #f4f4f6;
+    font-family: "Helvetica Neue", Helvetica, Inter, Arial, sans-serif; user-select: none; }
+  #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; font-variant-numeric: tabular-nums; }
+  .top { position: absolute; left: 16px; right: 16px; top: 14px; display: flex; justify-content: space-between; align-items: flex-start; }
+  .card { background: rgba(17,17,19,0.82); border: 1px solid rgba(255,255,255,0.16); padding: 8px 14px; }
+  .kicker { font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: #a1a1aa; }
+  .big { font-size: 28px; font-weight: 700; line-height: 1.1; margin-top: 2px; }
+  .accent { color: #ff4f00; }
+  .speedo { position: absolute; right: 16px; bottom: 14px; text-align: right; min-width: 170px; }
+  .rpm-bar { height: 5px; background: rgba(255,255,255,0.14); margin-top: 6px; position: relative; }
+  .rpm-fill { position: absolute; inset: 0 auto 0 0; background: #ff4f00; width: 0%; }
+  .controls { position: absolute; left: 16px; bottom: 14px; font-size: 11px; color: #a1a1aa; background: rgba(17,17,19,0.82);
+    border: 1px solid rgba(255,255,255,0.16); padding: 6px 10px; line-height: 1.6; }
+  .controls b { color: #ffffff; font-weight: 600; }
+  .rw-pill { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); background: rgba(10,24,36,0.88);
+    border: 1px solid rgba(92,230,255,0.5); color: #5ce6ff; font-weight: 700; font-size: 13px; padding: 6px 14px; display: none; }
+  .rw-pill.on { display: block; }
+  @media (max-width: 640px), (max-height: 440px) {
+    .top { left: 8px; right: 8px; top: 8px; gap: 8px; }
+    .card { padding: 5px 8px; }
+    .kicker { font-size: 8.5px; letter-spacing: 0.06em; }
+    .big { font-size: 16px; }
+    .speedo { right: 8px; bottom: 8px; min-width: 105px; }
+    .controls { display: none; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/vehicle": "../build/3a.vehicle.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="hud">
+  <div class="top">
+    <div class="card">
+      <div class="kicker">POSITION / LAP</div>
+      <div class="big"><span id="pos">1/4</span> <span style="font-size:15px;color:#a1a1aa">· LAP <span id="lap">1/2</span></span></div>
+    </div>
+    <div class="card" style="text-align:right">
+      <div class="kicker">SKILL CHAIN</div>
+      <div class="big accent" id="chain">0 × 1</div>
+    </div>
+  </div>
+  <div class="rw-pill" id="rw-pill">◀◀ REWINDING (<span id="rw-sec">5.0</span>s)</div>
+  <div class="card speedo">
+    <div class="kicker"><span id="surf">PACKED DIRT</span> · <span id="wx">MIDDAY</span> · GEAR <span id="gear" class="accent">1</span></div>
+    <div class="big"><span id="kmh">0</span> <span style="font-size:13px;color:#a1a1aa">KM/H</span></div>
+    <div class="rpm-bar"><div class="rpm-fill" id="rpm"></div></div>
+  </div>
+  <div class="controls">
+    <b>W / ↑</b> Throttle · <b>S / ↓</b> Brake · <b>A D / ← →</b> Steer · <b>Space</b> Handbrake ·
+    <b>Backspace / Y</b> Rewind · <b>C</b> Camera (<span id="cam-mode">chaseNear</span>) · <b>V</b> Weather · <b>R</b> Respawn
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { VehicleWorld } from "3a/vehicle";
+
+// 1. Procedural closed-loop desert canyon circuit (waypoints + surface zones + checkpoints)
+function buildCircuitData() {
+  const N = 36;
+  const waypoints = [];
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const r = 165 + Math.sin(a * 3) * 34 + Math.cos(a * 2) * 22;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r * 0.82;
+    const y = Math.sin(a * 2) * 5.5 + Math.cos(a * 4) * 2.2;
+    const surface = i >= 8 && i <= 13 ? "sand" : i >= 21 && i <= 24 ? "water" : i >= 28 && i <= 32 ? "gravel" : "dirt";
+    waypoints.push({ x, y, z, width: 18, surface });
+  }
+  const checkpoints = [];
+  for (let i = 0; i < N; i += 4) {
+    const p = waypoints[i], nx = waypoints[(i + 1) % N];
+    const dx = nx.x - p.x, dz = nx.z - p.z, l = Math.hypot(dx, dz) || 1;
+    checkpoints.push({ x: p.x, z: p.z, dirX: dx / l, dirZ: dz / l, width: 24, isStart: i === 0 });
+  }
+  return { name: "Canyon Loop", laps: 2, roadWidth: 18, waypoints, checkpoints, bounds: { minX: -260, maxX: 260, minZ: -230, maxZ: 230 } };
+}
+
+// 2. Procedural Trophy Truck mesh matching 3a/vehicle node contract (body + wheel_FL/FR/RL/RR). Material names opt into
+//    VehiclePhysics' paint / glass / trim upgrades. Open rear bed (dark plate, flat spare, cage tubes) instead of one flat
+//    glossy deck, so the chase camera never looks straight at a mirror-flat panel catching the sun.
+function buildTruckModel(paintHex) {
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  body.name = "body";
+
+  const paint = new THREE.MeshStandardMaterial({ name: "car_paint", color: paintHex, roughness: 0.32, metalness: 0.35 });
+  const cage = new THREE.MeshStandardMaterial({ name: "cage_metal", color: 0x1f1f23, roughness: 0.6, metalness: 0.4 });
+  const plate = new THREE.MeshStandardMaterial({ name: "plate_dark", color: 0x1a1c20, roughness: 0.8 });
+  const glass = new THREE.MeshStandardMaterial({ name: "window_glass", color: 0x0a1118 });
+  const tireMat = new THREE.MeshStandardMaterial({ name: "offroad_tire", color: 0x18181b, roughness: 0.88 });
+  const rimMat = new THREE.MeshStandardMaterial({ name: "offroad_rim", color: 0xd4d4d8, roughness: 0.3, metalness: 0.75 });
+  const headMat = new THREE.MeshStandardMaterial({ name: "headlight", color: 0xfff4dc, emissive: 0xfff1d0, emissiveIntensity: 0.35 });
+
+  const box = (w, h, d, mat, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    body.add(m);
+    return m;
+  };
+  const tube = (a, b) => {
+    const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, A.distanceTo(B), 8), cage);
+    m.position.copy(A).add(B).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.sub(A).normalize());
+    body.add(m);
+  };
+  box(2.05, 0.42, 4.6, paint, 0, 0.76, 0); // lower tub
+  box(1.96, 0.16, 1.45, paint, 0, 1.05, 1.57).rotation.x = 0.08; // hood, nose down
+  box(2.1, 0.14, 0.18, plate, 0, 0.6, 2.36); // front skid plate
+  box(1.72, 0.66, 1.9, cage, 0, 1.3, -0.1); // cab
+  box(1.5, 0.34, 0.02, glass, 0, 1.4, 0.86); // windscreen
+  box(1.5, 0.3, 0.02, glass, 0, 1.42, -1.06); // rear window
+  for (const s of [1, -1]) {
+    box(0.02, 0.3, 1.3, glass, s * 0.87, 1.42, -0.05); // side windows
+    box(0.12, 0.3, 1.25, paint, s * 0.965, 1.12, -1.675); // bed sides
+    tube([s * 0.8, 1.62, -1.0], [s * 0.9, 1.26, -2.22]); // cage tubes to the bed corners
+  }
+  box(1.8, 0.05, 1.25, plate, 0, 0.995, -1.675); // bed floor
+  const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.26, 20), tireMat); // spare lies flat in the bed
+  spare.position.set(0, 1.15, -1.7);
+  const spareRim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.28, 12), cage); // satin hub: an upward chrome disc mirrors the bright sky
+  spareRim.position.copy(spare.position);
+  const hlL = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.06), headMat);
+  hlL.position.set(0.66, 0.84, 2.31);
+  const hlR = hlL.clone();
+  hlR.position.x = -0.66;
+  body.add(spare, spareRim, hlL, hlR);
+  root.add(body);
+
+  const wheelCoords = { FL: [1.02, 0.46, 1.52], FR: [-1.02, 0.46, 1.52], RL: [1.02, 0.46, -1.52], RR: [-1.02, 0.46, -1.52] };
+  for (const [k, [x, y, z]] of Object.entries(wheelCoords)) {
+    const wGroup = new THREE.Group();
+    wGroup.name = `wheel_${k}`;
+    wGroup.position.set(x, y, z);
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.36, 20), tireMat);
+    tire.rotation.z = Math.PI / 2;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.38, 12), rimMat);
+    rim.rotation.z = Math.PI / 2;
+    wGroup.add(tire, rim);
+    root.add(wGroup);
+  }
+  return root;
+}
+
+const elPos = document.querySelector("#pos"), elLap = document.querySelector("#lap"), elChain = document.querySelector("#chain");
+const elSurf = document.querySelector("#surf"), elWx = document.querySelector("#wx"), elGear = document.querySelector("#gear"), elKmh = document.querySelector("#kmh");
+const elRpm = document.querySelector("#rpm"), elCam = document.querySelector("#cam-mode");
+const elRwPill = document.querySelector("#rw-pill"), elRwSec = document.querySelector("#rw-sec");
+let frame = 0;
+
+const world = new VehicleWorld(document.querySelector("#app"), {
+  onHudUpdate: ({ vehicle, race, racers, cameraMode, weather, rewinding, rewindAvailableSec }) => {
+    elKmh.textContent = Math.round(vehicle.speedKmh);
+    elGear.textContent = vehicle.gear === 0 ? "R" : vehicle.gear;
+    elSurf.textContent = (vehicle.surface?.label || "Dirt").toUpperCase();
+    elWx.textContent = (weather || "midday").toUpperCase();
+    elRpm.style.width = `${Math.min(100, (vehicle.rpm / (vehicle.redlineRpm || 7500)) * 100).toFixed(1)}%`;
+    elCam.textContent = cameraMode || "chaseNear";
+    elRwPill.classList.toggle("on", !!rewinding);
+    if (rewinding) elRwSec.textContent = (rewindAvailableSec || 0).toFixed(1);
+    if (race) {
+      elPos.textContent = `${race.rank ?? race.position ?? 1}/${racers.length}`;
+      elLap.textContent = `${race.lap}/${world.director.totalLaps}`;
+      elChain.textContent = race.chainPoints > 0 ? `${Math.round(race.chainPoints)} × ${race.chainMultiplier}` : `${Math.round(race.skillScore)} PTS`;
+    }
+    if (++frame % 4 === 0 && window.parent !== window) {
+      const comp = vehicle.wheels.map((w) => w.compression.toFixed(2)).join(" / ");
+      window.parent.postMessage({
+        type: "3a:telemetry",
+        example: "vehicle-3d",
+        rows: [
+          ["Package", "3a/vehicle (ForzaTech 4-Wheel + Rewind)"],
+          ["Speed / Gear / RPM", `${Math.round(vehicle.speedKmh)} km/h · G${vehicle.gear} · ${Math.round(vehicle.rpm)} rpm`],
+          ["G-Forces", `Long ${vehicle.longG.toFixed(2)}G · Lat ${vehicle.latG.toFixed(2)}G`],
+          ["Surface / Weather", `${vehicle.surface?.label || "Dirt"} · ${weather || "midday"}`],
+          ["Suspension Travel", `${comp} m`],
+          ["Camera / Rewind", `${cameraMode} · ${(rewindAvailableSec ?? 0).toFixed(1)}s buffered · P${race?.rank ?? 1}/${racers.length}`],
+        ],
+      }, "*");
+    }
+  },
+});
+
+const trackData = buildCircuitData();
+world.loadTrack(trackData, { terrainSegments: 140 });
+world.setWeatherPreset("midday");
+// Add a few solid canyon boulders off the outside shoulder to contrast with smashable fences & cacti!
+for (const idx of [5, 16, 27]) {
+  const wp = trackData.waypoints[idx];
+  world.terrain.addObstacle(wp.x * 1.11, wp.z * 1.11, 2.8);
+}
+world.spawnRacers([
+  { id: "player", name: "Player", isPlayer: true, model: buildTruckModel(0xff4f00), spec: { name: "Baja Prototype #01", massKg: 2150 } },
+  { id: "ai_1", name: "Drivatar A", isPlayer: false, skill: 0.90, model: buildTruckModel(0xe4e4e7), spec: { name: "Trophy #14", massKg: 2200 } },
+  { id: "ai_2", name: "Drivatar B", isPlayer: false, skill: 0.86, model: buildTruckModel(0x38bdf8), spec: { name: "Trophy #27", massKg: 2220 } },
+  { id: "ai_3", name: "Drivatar C", isPlayer: false, skill: 0.82, model: buildTruckModel(0xfacc15), spec: { name: "Trophy #08", massKg: 2250 } },
+]);
+world.director.state = "racing"; // Ready to drive immediately!
+// Boot through the debug bridge: a `?qa=1&seed=N` page load is then the exact state `__3A_DEBUG__.reset(N)` replays.
+world.debug.reset();
+world.start();
+window.__EXAMPLE__ = { world };
+</script>
+</body>
+</html>

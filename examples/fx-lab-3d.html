@@ -1,0 +1,1003 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js 3A VFX Lab — Ripple Pool, Flame Ribbon, Fractal Lightning & HDR Bloom</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .panel { width: 274px; }
+  .skill-grid { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 12px; }
+  .skill-btn {
+    appearance: none; display: flex; align-items: center; justify-content: space-between;
+    border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.05);
+    color: #f8fafc; border-radius: 7px; padding: 8px 10px; font: 600 12.5px/1.3 var(--lab-font);
+    cursor: pointer; transition: all 0.15s; text-align: left;
+  }
+  .skill-btn.flame:hover, .skill-btn.flame.lit { border-color: #fb923c; background: rgba(249, 115, 22, 0.24); }
+  .skill-btn.bolt:hover, .skill-btn.bolt.lit { border-color: #60a5fa; background: rgba(59, 130, 246, 0.24); }
+  .skill-btn.vortex:hover, .skill-btn.vortex.lit { border-color: #c084fc; background: rgba(168, 85, 247, 0.24); }
+  .mini-row { margin: 8px 0 0; }
+  @media (max-width: 680px), (max-height: 440px) {
+    .sec-title, .row, .mini-row { display: none; }
+    .panel { padding: 5px 6px; border-radius: 7px; }
+    .skill-grid { grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 0; }
+    .skill-btn { padding: 5px 4px; font-size: 10px; justify-content: center; text-align: center; white-space: nowrap; overflow: hidden; }
+    .skill-btn span { overflow: hidden; text-overflow: ellipsis; }
+    .skill-btn kbd { display: none; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>3A Boss Combat VFX Arena · 实时特效实验室</h1>
+  <p>Shallow-Water Ripples · HDR BladeRibbon · Fractal Lightning · Refraction Shockwave · MaterialFx</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">3A Combat Skills (实时大招连发)</div>
+  <div class="skill-grid">
+    <button class="skill-btn flame" id="btn-flame" type="button"><span>烈焰重斩 + 空间冲击波</span><kbd>1</kbd></button>
+    <button class="skill-btn bolt" id="btn-bolt" type="button"><span>紫霄分形天雷 + 水面巨浪</span><kbd>2</kbd></button>
+    <button class="skill-btn vortex" id="btn-vortex" type="button"><span>熔岩余烬风暴 + 噪声溶解</span><kbd>3</kbd></button>
+  </div>
+
+  <div class="sec-title">MaterialFx &amp; HDR Tuning</div>
+  <div class="row">
+    <div class="row-head"><span>熔岩噪声溶解 (uFxDissolve)</span><span id="v-dis">0.72</span></div>
+    <input id="s-dis" type="range" min="0.08" max="1.0" step="0.01" value="0.72">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>HDR Bloom 烈度</span><span id="v-bloom">0.64</span></div>
+    <input id="s-bloom" type="range" min="0" max="1.8" step="0.02" value="0.64">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>石化覆层 / 抖动透明</span><span id="v-rock">0.00</span></div>
+    <input id="s-rock" type="range" min="0" max="1.0" step="0.01" value="0">
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-auto" type="button">自动演示: 开</button>
+    <button class="mini-btn" id="btn-slow" type="button">0.25x 林克慢放</button>
+  </div>
+</div>
+
+<div class="hint"><b>点击水面</b> 激发真实物理涟漪 · <b>1 / 2 / 3</b> 释放 3A 大招 · <b>拖拽鼠标</b> 环绕观察</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { TimeScaleStack } from "3a/core";
+import {
+  PostProcessStack,
+  bakeGradientSkyTexture,
+  createLut3DTexture,
+  patchFxMaterial,
+  makeFxUniforms,
+  BladeRibbon,
+  FlipbookPool,
+  FlashLights,
+} from "3a/3d";
+
+// ============================================================================
+// 1. Procedural High-Detail Textures (Obsidian, Lava Runes, Ribbon & Flipbook)
+// ============================================================================
+function makeObsidianTex() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#161922";
+  ctx.fillRect(0, 0, 512, 512);
+  // Layered basalt veins & glowing gold seams
+  for (let i = 0; i < 2200; i++) {
+    const x = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
+    const y = Math.abs(Math.sin(i * 78.233) * 19341.123) % 1;
+    const v = 16 + (i % 34);
+    ctx.fillStyle = `rgb(${v},${v + 2},${v + 8})`;
+    ctx.fillRect(x * 512, y * 512, 6 + (i % 14), 2 + (i % 6));
+  }
+  ctx.strokeStyle = "rgba(255, 165, 60, 0.35)";
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < 24; i++) {
+    ctx.beginPath();
+    let x = (i * 47) % 512, y = 0;
+    ctx.moveTo(x, y);
+    for (let s = 0; s < 10; s++) {
+      x += Math.sin(i * 3.1 + s * 1.7) * 34;
+      y += 52;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeRockTex() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#4d4b47";
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1600; i++) {
+    const x = Math.abs(Math.sin(i * 91.7) * 9812.3) % 1;
+    const y = Math.abs(Math.sin(i * 37.3) * 7621.9) % 1;
+    const v = 45 + (i % 65);
+    ctx.fillStyle = `rgb(${v},${v - 2},${v - 5})`;
+    ctx.fillRect(x * 256, y * 256, 4 + (i % 8), 3 + (i % 6));
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeRibbonGrad() {
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 64;
+  const ctx = c.getContext("2d");
+  const g = ctx.createLinearGradient(0, 0, 256, 0);
+  g.addColorStop(0.0, "rgba(255,255,255,0.0)");
+  g.addColorStop(0.08, "rgba(255,255,255,1.0)");
+  g.addColorStop(0.42, "rgba(255,255,255,0.92)");
+  g.addColorStop(0.78, "rgba(255,255,255,0.35)");
+  g.addColorStop(1.0, "rgba(255,255,255,0.0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+
+function makeFireWispTex() {
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 64;
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, 256, 64);
+  // Tileable multi-frequency flame wisps covering active UV domain cleanly (low UV waste!)
+  for (let i = 0; i < 110; i++) {
+    const x = (i * 31) % 256;
+    const y = 6 + ((i * 19) % 52);
+    const rx = 20 + (i % 26);
+    const ry = 8 + (i % 12);
+    for (const ox of [-256, 0, 256]) {
+      if (x + ox + rx < 0 || x + ox - rx > 256) continue;
+      ctx.save();
+      ctx.translate(x + ox, y);
+      ctx.scale(1, ry / rx);
+      const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+      rg.addColorStop(0, "rgba(255,255,255,0.95)");
+      rg.addColorStop(0.55, "rgba(255,255,255,0.42)");
+      rg.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
+function makeSparkSheet() {
+  const cols = 4, rows = 2, cell = 128;
+  const c = document.createElement("canvas");
+  c.width = cols * cell; c.height = rows * cell;
+  const ctx = c.getContext("2d");
+  for (let i = 0; i < cols * rows; i++) {
+    const cx = (i % cols) * cell + cell * 0.5;
+    const cy = Math.floor(i / cols) * cell + cell * 0.5;
+    const ph = i / (cols * rows - 1);
+    const r = cell * (0.28 + 0.16 * Math.sin(ph * Math.PI));
+    const rg = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
+    rg.addColorStop(0.0, "rgba(255,255,255,1)");
+    rg.addColorStop(0.25, "rgba(255,236,180,0.95)");
+    rg.addColorStop(0.6, "rgba(255,120,30,0.4)");
+    rg.addColorStop(1.0, "rgba(255,40,0,0)");
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return new THREE.CanvasTexture(c);
+}
+
+function buildCinemaLut() {
+  const size = 16;
+  const bytes = new Uint8Array(size * size * size * 4);
+  let p = 0;
+  for (let b = 0; b < size; b++) {
+    for (let g = 0; g < size; g++) {
+      for (let r = 0; r < size; r++) {
+        const R = r / 15, G = g / 15, B = b / 15;
+        const lum = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+        // High-contrast dark-fantasy S-curve + cool slate shadows + molten gold highlights
+        const nr = Math.min(1, Math.max(0, Math.pow(R, 0.96) * (0.94 + 0.16 * lum)));
+        const ng = Math.min(1, Math.max(0, Math.pow(G, 1.02) * 0.98));
+        const nb = Math.min(1, Math.max(0, Math.pow(B, 0.94) * (1.08 - 0.12 * lum) + 0.018 * (1 - lum)));
+        bytes[p++] = (nr * 255) | 0;
+        bytes[p++] = (ng * 255) | 0;
+        bytes[p++] = (nb * 255) | 0;
+        bytes[p++] = 255;
+      }
+    }
+  }
+  return createLut3DTexture(bytes, size);
+}
+
+// ============================================================================
+// 2. Renderer, HDR Storm Sky, PostProcessStack (GTAO + HDR Bloom + 3D LUT)
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById("app").appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x070a12, 0.036);
+
+const skyTex = bakeGradientSkyTexture({
+  zenith: 0x050812,
+  horizon: 0x1a263d,
+  ground: 0x05060a,
+  intensity: 1.0,
+  glow: { color: 0xff6e2e, intensity: 0.42, height: 0.14 },
+  clouds: { coverage: 0.62, color: 0x22304a, scale: 1.4, seed: 8.2 },
+}, { width: 320, height: 160 });
+scene.background = skyTex;
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromEquirectangular(skyTex).texture;
+pmrem.dispose();
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 140);
+camera.position.set(0.4, 4.0, 9.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.485;
+controls.minDistance = 4.5;
+controls.maxDistance = 18;
+controls.target.set(0, 1.85, 0);
+
+const moonLight = new THREE.DirectionalLight(0x8cb8ff, 1.55);
+moonLight.position.set(-10, 16, -9);
+moonLight.castShadow = true;
+moonLight.shadow.mapSize.set(1024, 1024);
+moonLight.shadow.camera.left = -10; moonLight.shadow.camera.right = 10;
+moonLight.shadow.camera.top = 10; moonLight.shadow.camera.bottom = -10;
+scene.add(moonLight);
+
+const rimLight = new THREE.DirectionalLight(0xff7733, 1.35);
+rimLight.position.set(9, 5, 8);
+scene.add(rimLight);
+scene.add(new THREE.HemisphereLight(0x304770, 0x0e0a0c, 0.55));
+
+const post = new PostProcessStack(renderer, scene, camera, {
+  width: window.innerWidth,
+  height: window.innerHeight,
+  samples: 2,
+  gtao: { radius: 0.55, blendIntensity: 0.52 },
+  bloom: { strength: 0.64, radius: 0.58, threshold: 1.18 },
+  vignette: 0.34,
+  lut: { texture: buildCinemaLut(), intensity: 0.82 },
+});
+
+// ============================================================================
+// 3. Real-Time 2D Shallow-Water Wave Equation Pool (Interactive Ripples!)
+// ============================================================================
+const POOL_N = 96;
+const POOL_SIZE = 20.0;
+let hPrev = new Float32Array(POOL_N * POOL_N);
+let hCurr = new Float32Array(POOL_N * POOL_N);
+let hNext = new Float32Array(POOL_N * POOL_N);
+const hRgba = new Uint8Array(POOL_N * POOL_N * 4);
+const rippleTex = new THREE.DataTexture(hRgba, POOL_N, POOL_N, THREE.RGBAFormat);
+rippleTex.magFilter = THREE.LinearFilter;
+rippleTex.minFilter = THREE.LinearFilter;
+rippleTex.needsUpdate = true;
+
+function dropRipple(wx, wz, radius = 0.55, strength = 0.85) {
+  const gx = Math.round(((wx / POOL_SIZE) + 0.5) * (POOL_N - 1));
+  const gz = Math.round(((wz / POOL_SIZE) + 0.5) * (POOL_N - 1));
+  const radCells = Math.max(1, Math.round((radius / POOL_SIZE) * POOL_N));
+  for (let dz = -radCells; dz <= radCells; dz++) {
+    const z = gz + dz;
+    if (z <= 1 || z >= POOL_N - 2) continue;
+    for (let dx = -radCells; dx <= radCells; dx++) {
+      const x = gx + dx;
+      if (x <= 1 || x >= POOL_N - 2) continue;
+      const d = Math.hypot(dx, dz) / radCells;
+      if (d < 1.0) {
+        hCurr[z * POOL_N + x] -= Math.cos(d * Math.PI * 0.5) * strength;
+      }
+    }
+  }
+}
+
+function stepWater(dt) {
+  const damp = Math.pow(0.968, dt * 60);
+  for (let z = 1; z < POOL_N - 1; z++) {
+    const row = z * POOL_N;
+    for (let x = 1; x < POOL_N - 1; x++) {
+      const i = row + x;
+      const avg = (hCurr[i - 1] + hCurr[i + 1] + hCurr[i - POOL_N] + hCurr[i + POOL_N]) * 0.5;
+      hNext[i] = Math.max(-1.8, Math.min(1.8, (avg - hPrev[i]) * damp));
+    }
+  }
+  const tmp = hPrev; hPrev = hCurr; hCurr = hNext; hNext = tmp;
+  for (let i = 0; i < POOL_N * POOL_N; i++) {
+    const v = Math.max(0, Math.min(255, Math.round((hCurr[i] * 0.45 + 0.5) * 255)));
+    const o = i * 4;
+    hRgba[o] = v; hRgba[o + 1] = v; hRgba[o + 2] = v; hRgba[o + 3] = 255;
+  }
+  rippleTex.needsUpdate = true;
+}
+
+const waterUniforms = {
+  uRipple: { value: rippleTex },
+  uTime: { value: 0 },
+  uGlowPos: { value: new THREE.Vector3(0, 2.2, 0) },
+  uGlowColor: { value: new THREE.Color(3.5, 1.3, 0.35) },
+  uGlowPower: { value: 1.0 },
+};
+
+const waterMat = new THREE.ShaderMaterial({
+  uniforms: waterUniforms,
+  vertexShader: /* glsl */ `
+    uniform sampler2D uRipple;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+    void main() {
+      vUv = uv;
+      float h = (texture2D(uRipple, uv).r - 0.5) * 0.42;
+      vec3 p = position + vec3(0.0, 0.0, h);
+      vec4 wp = modelMatrix * vec4(p, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D uRipple;
+    uniform float uTime;
+    uniform vec3 uGlowPos;
+    uniform vec3 uGlowColor;
+    uniform float uGlowPower;
+    varying vec2 vUv;
+    varying vec3 vWorldPos;
+
+    void main() {
+      float texel = 1.0 / ${POOL_N}.0;
+      float hL = texture2D(uRipple, vUv - vec2(texel, 0.0)).r;
+      float hR = texture2D(uRipple, vUv + vec2(texel, 0.0)).r;
+      float hD = texture2D(uRipple, vUv - vec2(0.0, texel)).r;
+      float hU = texture2D(uRipple, vUv + vec2(0.0, texel)).r;
+      // Add subtle micro rain-wind capillary normal
+      float microX = sin(vWorldPos.x * 5.2 + uTime * 2.4) * cos(vWorldPos.z * 4.7 - uTime * 1.9) * 0.018;
+      float microZ = cos(vWorldPos.x * 4.4 - uTime * 2.1) * sin(vWorldPos.z * 5.6 + uTime * 2.3) * 0.018;
+      vec3 N = normalize(vec3((hL - hR) * 3.8 + microX, 1.0, (hD - hU) * 3.8 + microZ));
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      vec3 R = reflect(-V, N);
+
+      float fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(N, V), 0.0), 4.2);
+
+      // Deep wet obsidian pool base + reflected stormy twilight sky
+      vec3 poolBase = vec3(0.016, 0.022, 0.036);
+      vec3 skyRefl = mix(vec3(0.05, 0.09, 0.17), vec3(0.32, 0.15, 0.08), clamp(1.0 - R.y * 2.0, 0.0, 1.0));
+
+      // Dynamic specular highlight from active combat flash (fire / lightning)
+      vec3 toLight = uGlowPos - vWorldPos;
+      float dist = length(toLight);
+      vec3 L = toLight / max(dist, 0.001);
+      vec3 H = normalize(L + V);
+      float spec = pow(max(dot(N, H), 0.0), 92.0) * 3.8 + pow(max(dot(N, H), 0.0), 16.0) * 0.45;
+      float atten = 1.0 / (1.0 + dist * dist * 0.065);
+
+      // Moon specular shimmer
+      vec3 moonL = normalize(vec3(-0.5, 0.72, -0.48));
+      float moonSpec = pow(max(dot(N, normalize(moonL + V)), 0.0), 140.0) * 1.4;
+
+      // Glowing arcane pool boundary ring
+      float r = length(vWorldPos.xz);
+      float runeRing = exp(-pow((r - 4.8) * 9.0, 2.0)) * (0.55 + 0.45 * sin(atan(vWorldPos.z, vWorldPos.x) * 16.0 + uTime * 2.0));
+      float edgeFade = 1.0 - smoothstep(7.2, 9.8, r);
+
+      vec3 col = mix(poolBase, skyRefl, fresnel * 0.82);
+      col += uGlowColor * (spec * atten * uGlowPower);
+      col += vec3(0.55, 0.75, 1.1) * moonSpec;
+      col += uGlowColor * (runeRing * 0.45);
+      col = mix(vec3(0.025, 0.032, 0.05), col, edgeFade);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+
+const waterPlane = new THREE.Mesh(new THREE.PlaneGeometry(POOL_SIZE, POOL_SIZE, POOL_N - 1, POOL_N - 1), waterMat);
+waterPlane.rotation.x = -Math.PI / 2;
+scene.add(waterPlane);
+
+// ============================================================================
+// 4. Shrine Monolith + Floating Relic Core (MaterialFx) + Volumetric Light Shafts
+// ============================================================================
+const obsidianTex = makeObsidianTex();
+const rockTex = makeRockTex();
+const fxUniforms = makeFxUniforms(rockTex, {
+  tiling: 3.2,
+  albedo: [0.52, 0.50, 0.47],
+  ember: [7.5, 2.1, 0.25], // Intense HDR ember glow for selective Bloom!
+});
+const relicMat = new THREE.MeshStandardMaterial({
+  map: obsidianTex,
+  roughness: 0.24,
+  metalness: 0.88,
+  emissive: new THREE.Color(0x4a1604),
+  emissiveIntensity: 0.65,
+});
+patchFxMaterial(relicMat, fxUniforms, { rock: true });
+
+// Altar stepped stone plinth emerging from water
+const altarMat = new THREE.MeshStandardMaterial({ map: obsidianTex, roughness: 0.35, metalness: 0.42 });
+const plinthA = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.85, 0.42, 8), altarMat);
+plinthA.position.y = 0.08;
+plinthA.receiveShadow = true;
+const plinthB = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.85, 0.34, 8), altarMat);
+plinthB.position.y = 0.42;
+plinthB.receiveShadow = true;
+scene.add(plinthA, plinthB);
+
+// Surrounding ruined gothic pillars framing the arena (open corridor in front of +Z camera!)
+for (let i = 0; i < 6; i++) {
+  const a = (i / 6) * Math.PI * 2;
+  const r = 7.2;
+  const h = 4.6 + (i % 3) * 1.4;
+  const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.92, h, 0.92), altarMat);
+  pillar.position.set(Math.cos(a) * r, h * 0.5 - 0.15, Math.sin(a) * r);
+  pillar.rotation.y = -a;
+  pillar.castShadow = pillar.receiveShadow = true;
+  scene.add(pillar);
+}
+
+// Floating sculpted relic + glowing inner core
+const relicGroup = new THREE.Group();
+relicGroup.position.set(0, 2.35, 0);
+const coreGeo = new THREE.IcosahedronGeometry(1.02, 2);
+const outerShell = new THREE.Mesh(coreGeo, relicMat);
+outerShell.castShadow = true;
+const innerHeart = new THREE.Mesh(
+  new THREE.OctahedronGeometry(0.56, 1),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(3.8, 1.35, 0.3) })
+);
+const runeHalo = new THREE.Mesh(
+  new THREE.TorusGeometry(1.48, 0.032, 12, 96),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.2, 0.25) })
+);
+relicGroup.add(outerShell, innerHeart, runeHalo);
+scene.add(relicGroup);
+
+// Volumetric God-Ray Cones piercing down onto the shrine
+const rayMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  blending: THREE.AdditiveBlending,
+  uniforms: {
+    uTime: { value: 0 },
+    uColor: { value: new THREE.Color(0.55, 0.72, 1.15) },
+    uIntensity: { value: 0.26 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    varying vec3 vNormal;
+    varying vec3 vViewDir;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vNormal = normalize(mat3(modelMatrix) * normal);
+      vViewDir = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform float uTime;
+    uniform vec3 uColor;
+    uniform float uIntensity;
+    varying vec2 vUv;
+    varying vec3 vNormal;
+    varying vec3 vViewDir;
+    void main() {
+      float edge = pow(abs(dot(vNormal, vViewDir)), 1.6);
+      float vert = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
+      float streak = 0.65 + 0.35 * sin(vUv.x * 24.0 + uTime * 0.7) * cos(vUv.y * 8.0 - uTime * 0.4);
+      float a = edge * vert * streak * uIntensity;
+      gl_FragColor = vec4(uColor * a, a);
+    }
+  `,
+});
+const godRay = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 3.9, 13, 32, 1, true), rayMat);
+godRay.position.set(-0.9, 6.0, -0.7);
+godRay.rotation.z = -0.18;
+godRay.rotation.x = 0.14;
+scene.add(godRay);
+
+// ============================================================================
+// 5. 3A Combat VFX Systems: Dual Flame BladeRibbons, Refraction Shockwave,
+//    Fractal Lightning Bolts, Curl-Noise Ember Vortex & UE FlashLights
+// ============================================================================
+const gradTex = makeRibbonGrad();
+const wispTex = makeFireWispTex();
+
+const swordPivot = new THREE.Group();
+swordPivot.position.set(0, 2.2, 0);
+const swordBlade = new THREE.Mesh(
+  new THREE.BoxGeometry(0.09, 0.035, 3.0),
+  new THREE.MeshBasicMaterial({ color: new THREE.Color(4.5, 2.2, 0.6) })
+);
+swordBlade.position.set(0, 0, 2.75);
+swordPivot.add(swordBlade);
+scene.add(swordPivot);
+
+const flameRibbon = new BladeRibbon(scene, gradTex, wispTex, {
+  maxSamples: 28,
+  lifetime: 0.42,
+  coreColor: new THREE.Color(5.5, 2.6, 0.7),
+  edgeColor: new THREE.Color(3.6, 0.55, 0.06),
+  wispWeight: 0.85,
+  subdiv: 5,
+});
+
+const sparkPool = new FlipbookPool(scene, makeSparkSheet(), {
+  cols: 4,
+  rows: 2,
+  maxCount: 360,
+  additive: true,
+  lumaAlpha: true,
+  groundHeight: () => 0.04,
+});
+
+const flashLights = new FlashLights(scene, 4, []);
+
+// Expanding Energy Shockwave Dome (Fresnel Plasma Ring)
+const shockUniforms = {
+  uProgress: { value: 1.0 },
+  uColor: { value: new THREE.Color(4.5, 1.9, 0.45) },
+};
+const shockMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide,
+  uniforms: shockUniforms,
+  vertexShader: /* glsl */ `
+    varying vec3 vNormal;
+    varying vec3 vView;
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vNormal = normalize(mat3(modelMatrix) * normal);
+      vView = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform float uProgress;
+    uniform vec3 uColor;
+    varying vec3 vNormal;
+    varying vec3 vView;
+    varying vec2 vUv;
+    void main() {
+      float rim = pow(1.0 - abs(dot(vNormal, vView)), 3.4);
+      float band = exp(-pow((vUv.y - 0.5) * 6.0, 2.0));
+      float fade = pow(max(0.0, 1.0 - uProgress), 1.6);
+      float a = (rim * 0.72 + band * 0.18) * fade;
+      if (a < 0.005) discard;
+      gl_FragColor = vec4(uColor * a, a);
+    }
+  `,
+});
+const shockSphere = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 24), shockMat);
+shockSphere.position.set(0, 1.2, 0);
+shockSphere.visible = false;
+scene.add(shockSphere);
+
+// Fractal Branching Lightning Group (Midpoint Displacement!)
+const boltGroup = new THREE.Group();
+scene.add(boltGroup);
+const boltMainMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 5.2, 8.5) });
+const boltBranchMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.0, 6.8) });
+let boltLife = 0;
+
+function subdivideBolt(a, b, jitter, depth, outPts) {
+  if (depth === 0) {
+    outPts.push(a.clone());
+    return;
+  }
+  const mid = a.clone().add(b).multiplyScalar(0.5);
+  mid.x += (Math.random() - 0.5) * jitter;
+  mid.y += (Math.random() - 0.5) * jitter * 0.25;
+  mid.z += (Math.random() - 0.5) * jitter;
+  subdivideBolt(a, mid, jitter * 0.54, depth - 1, outPts);
+  subdivideBolt(mid, b, jitter * 0.54, depth - 1, outPts);
+}
+
+function addTubePolyline(pts, radius, mat) {
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo = new THREE.TubeGeometry(curve, pts.length * 2, radius, 5, false);
+  boltGroup.add(new THREE.Mesh(geo, mat));
+}
+
+function spawnFractalLightning(targetX = 0, targetZ = 0) {
+  while (boltGroup.children.length) {
+    const ch = boltGroup.children.pop();
+    ch.geometry?.dispose();
+  }
+  const top = new THREE.Vector3(targetX + (Math.random() - 0.5) * 3.5, 13.5, targetZ + (Math.random() - 0.5) * 3.5);
+  const bot = new THREE.Vector3(targetX, 0.1, targetZ);
+  const pts = [];
+  subdivideBolt(top, bot, 2.4, 4, pts);
+  pts.push(bot.clone());
+  addTubePolyline(pts, 0.085, boltMainMat);
+
+  // 4 jagged side branches
+  for (let b = 0; b < 4; b++) {
+    const idx = 3 + Math.floor(Math.random() * (pts.length - 6));
+    const start = pts[idx].clone();
+    const end = start.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4.5, -2.2 - Math.random() * 2.5, (Math.random() - 0.5) * 4.5));
+    const bPts = [];
+    subdivideBolt(start, end, 1.1, 3, bPts);
+    bPts.push(end);
+    addTubePolyline(bPts, 0.036, boltBranchMat);
+  }
+  boltLife = 0.42;
+}
+
+// ============================================================================
+// 6. Combat Skill Choreography + Hitstop (TimeScaleStack) + Camera Shake
+// ============================================================================
+const timeStack = new TimeScaleStack();
+let shakeAmp = 0;
+let slashMode = 0;
+let skillTimer = 0;
+let activeGlowColor = new THREE.Color(4.0, 1.5, 0.35);
+let activeGlowPower = 1.0;
+
+function setThemeGlow(r, g, b, power = 1.8) {
+  activeGlowColor.setRGB(r, g, b);
+  activeGlowPower = power;
+  innerHeart.material.color.setRGB(r, g, b);
+  runeHalo.material.color.setRGB(r * 0.9, g * 0.9, b * 0.9);
+  rayMat.uniforms.uColor.value.setRGB(r * 0.25, g * 0.25, b * 0.25);
+}
+
+function castFlameSlash() {
+  slashMode = 1;
+  skillTimer = 1.6;
+  setThemeGlow(4.8, 1.7, 0.35, 2.4);
+  flameRibbon.mat.uniforms.uColorCore.value.setRGB(5.8, 2.7, 0.7);
+  flameRibbon.mat.uniforms.uColorEdge.value.setRGB(4.0, 0.55, 0.06);
+  swordBlade.material.color.setRGB(5.2, 2.4, 0.5);
+
+  // Hitstop pulse + camera shake + giant ripple ring + shockwave dome
+  timeStack.playEffect("hitstop", { scale: 0.16, total: 0.06, blendOut: 0.08 });
+  shakeAmp = 0.32;
+  dropRipple(0, 0, 1.8, 1.35);
+  shockUniforms.uProgress.value = 0;
+  shockUniforms.uColor.value.setRGB(4.8, 1.8, 0.4);
+  shockSphere.visible = true;
+  flashLights.add(new THREE.Vector3(0, 2.2, 0), [8.5, 3.2, 0.7], 13.0, 1.8, 0.55);
+
+  for (let i = 0; i < 110; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 3.5 + Math.random() * 8.5;
+    sparkPool.spawn({
+      pos: [Math.cos(a) * 1.1, 1.6 + (Math.random() - 0.5) * 0.8, Math.sin(a) * 1.1],
+      vel: [Math.cos(a) * spd, 2.4 + Math.random() * 5.6, Math.sin(a) * spd],
+      gravity: 12.5,
+      drag: 0.65,
+      bounce: true,
+      life: 0.65 + Math.random() * 0.65,
+      size0: 0.16 + Math.random() * 0.16,
+      size1: 0.03,
+      stretch: 4.2,
+      mode: 1,
+      color0: [1.0, 0.78, 0.32],
+      color1: [1.0, 0.22, 0.04],
+      hdr: 3.4,
+    });
+  }
+}
+
+function castLightning() {
+  slashMode = 2;
+  skillTimer = 1.6;
+  setThemeGlow(1.4, 2.8, 6.2, 2.8);
+  flameRibbon.mat.uniforms.uColorCore.value.setRGB(2.6, 4.4, 7.2);
+  flameRibbon.mat.uniforms.uColorEdge.value.setRGB(1.8, 0.6, 4.8);
+  swordBlade.material.color.setRGB(2.5, 4.2, 7.5);
+
+  spawnFractalLightning(0, 0);
+  timeStack.playEffect("hitstop", { scale: 0.12, total: 0.05, blendOut: 0.08 });
+  shakeAmp = 0.44;
+  dropRipple(0, 0, 2.3, 1.75);
+  dropRipple(2.8, 1.6, 0.9, 0.85);
+  dropRipple(-2.5, -1.9, 0.9, 0.85);
+  shockUniforms.uProgress.value = 0;
+  shockUniforms.uColor.value.setRGB(1.8, 3.2, 7.5);
+  shockSphere.visible = true;
+  flashLights.add(new THREE.Vector3(0, 3.8, 0), [3.6, 6.2, 11.5], 16.0, 1.7, 0.48);
+
+  for (let i = 0; i < 120; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 2.5 + Math.random() * 9.5;
+    sparkPool.spawn({
+      pos: [(Math.random() - 0.5) * 1.4, 0.4 + Math.random() * 4.5, (Math.random() - 0.5) * 1.4],
+      vel: [Math.cos(a) * spd, 1.5 + Math.random() * 6.5, Math.sin(a) * spd],
+      gravity: 9.5,
+      drag: 1.1,
+      bounce: true,
+      life: 0.45 + Math.random() * 0.55,
+      size0: 0.14 + Math.random() * 0.15,
+      size1: 0.02,
+      stretch: 4.8,
+      mode: 1,
+      color0: [0.65, 0.88, 1.0],
+      color1: [0.58, 0.28, 1.0],
+      hdr: 3.8,
+    });
+  }
+}
+
+function castEmberVortex() {
+  slashMode = 3;
+  skillTimer = 2.2;
+  setThemeGlow(5.2, 1.15, 2.4, 2.4);
+  flameRibbon.mat.uniforms.uColorCore.value.setRGB(5.8, 1.8, 3.8);
+  flameRibbon.mat.uniforms.uColorEdge.value.setRGB(3.8, 0.45, 0.12);
+  swordBlade.material.color.setRGB(5.4, 1.5, 3.2);
+  shakeAmp = 0.25;
+  dropRipple(0, 0, 2.6, 1.25);
+  flashLights.add(new THREE.Vector3(0, 2.4, 0), [8.2, 2.2, 3.6], 14.0, 1.8, 0.75);
+
+  // Spiraling swirling vortex embers
+  for (let i = 0; i < 140; i++) {
+    const a = (i / 140) * Math.PI * 6;
+    const rad = 1.2 + Math.random() * 3.8;
+    const tx = -Math.sin(a) * 5.2;
+    const tz = Math.cos(a) * 5.2;
+    sparkPool.spawn({
+      pos: [Math.cos(a) * rad, 0.2 + Math.random() * 1.2, Math.sin(a) * rad],
+      vel: [tx, 3.4 + Math.random() * 4.5, tz],
+      gravity: -1.4,
+      drag: 0.45,
+      bounce: false,
+      life: 0.9 + Math.random() * 0.9,
+      size0: 0.14 + Math.random() * 0.16,
+      size1: 0.03,
+      stretch: 2.2,
+      mode: 1,
+      color0: [1.0, 0.65, 0.25],
+      color1: [0.95, 0.22, 0.75],
+      hdr: 3.2,
+    });
+  }
+}
+
+// ============================================================================
+// 7. Interactive Click Ripples & Controls
+// ============================================================================
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let downPos = null;
+renderer.domElement.addEventListener("pointerdown", (e) => { downPos = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!downPos || Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]) > 6) return;
+  ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObject(waterPlane);
+  if (hits.length) {
+    const p = hits[0].point;
+    dropRipple(p.x, p.z, 0.75, 1.3);
+    flashLights.add(p.clone().setY(0.6), [activeGlowColor.r, activeGlowColor.g, activeGlowColor.b], 6.0, 2.0, 0.28);
+  }
+});
+
+const sDis = document.getElementById("s-dis"), vDis = document.getElementById("v-dis");
+const sBloom = document.getElementById("s-bloom"), vBloom = document.getElementById("v-bloom");
+const sRock = document.getElementById("s-rock"), vRock = document.getElementById("v-rock");
+const btnAuto = document.getElementById("btn-auto");
+const btnSlow = document.getElementById("btn-slow");
+let autoShow = true;
+let slowMo = false;
+
+sDis.addEventListener("input", () => {
+  autoShow = false; btnAuto.textContent = "自动演示: 关"; btnAuto.classList.remove("active");
+  const v = parseFloat(sDis.value); fxUniforms.uFxDissolve.value = v; vDis.textContent = v.toFixed(2);
+});
+sBloom.addEventListener("input", () => {
+  const v = parseFloat(sBloom.value); if (post.bloomPass) post.bloomPass.strength = v; vBloom.textContent = v.toFixed(2);
+});
+sRock.addEventListener("input", () => {
+  const v = parseFloat(sRock.value); fxUniforms.uFxRock.value = v; vRock.textContent = v.toFixed(2);
+});
+document.getElementById("btn-flame").addEventListener("click", castFlameSlash);
+document.getElementById("btn-bolt").addEventListener("click", castLightning);
+document.getElementById("btn-vortex").addEventListener("click", castEmberVortex);
+btnAuto.addEventListener("click", () => {
+  autoShow = !autoShow;
+  btnAuto.textContent = autoShow ? "自动演示: 开" : "自动演示: 关";
+  btnAuto.classList.toggle("active", autoShow);
+});
+btnSlow.addEventListener("click", () => {
+  slowMo = !slowMo;
+  timeStack.setChannel("world", slowMo ? 0.25 : 1.0);
+  btnSlow.classList.toggle("active", slowMo);
+});
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Digit1" || e.code === "Space") castFlameSlash();
+  else if (e.code === "Digit2") castLightning();
+  else if (e.code === "Digit3") castEmberVortex();
+});
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  post.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ============================================================================
+// 8. Main Render Loop
+// ============================================================================
+const clock = new THREE.Clock();
+const _base = new THREE.Vector3();
+const _tip = new THREE.Vector3();
+let simT = 0;
+let autoCycle = 0;
+let autoIdx = 0;
+
+// Kick off immediately with a dramatic flame slash + ripples
+fxUniforms.uFxDissolve.value = 0.72;
+castFlameSlash();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min(0.05, clock.getDelta());
+  const dt = rawDt * timeStack.evaluateGlobal(rawDt) * timeStack.channel("world");
+  simT += dt;
+
+  // Periodic rain-drop ripples & automatic 3-skill showcase rotation
+  if (Math.random() < dt * 3.5) {
+    dropRipple((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, 0.35, 0.42);
+  }
+  if (autoShow) {
+    autoCycle += rawDt;
+    if (autoCycle > 3.1) {
+      autoCycle = 0;
+      autoIdx = (autoIdx + 1) % 3;
+      if (autoIdx === 0) castFlameSlash();
+      else if (autoIdx === 1) castLightning();
+      else castEmberVortex();
+    }
+    const dis = slashMode === 3 ? 0.42 + 0.18 * Math.sin(simT * 2.4) : 0.74 + 0.14 * Math.sin(simT * 1.3);
+    fxUniforms.uFxDissolve.value = dis;
+    sDis.value = dis.toFixed(2);
+    vDis.textContent = dis.toFixed(2);
+  }
+
+  // Animate floating relic + inner core
+  relicGroup.rotation.y = simT * 0.65;
+  outerShell.rotation.x = simT * 0.45;
+  innerHeart.rotation.y = -simT * 1.9;
+  runeHalo.rotation.x = Math.PI * 0.35 + Math.sin(simT * 1.2) * 0.3;
+  runeHalo.rotation.z = simT * 1.1;
+  relicGroup.position.y = 2.35 + Math.sin(simT * 1.8) * 0.16;
+
+  // High-speed cinematic sweeping blade arc
+  const spd = skillTimer > 0 ? 7.8 : 4.2;
+  if (skillTimer > 0) skillTimer = Math.max(0, skillTimer - dt);
+  swordPivot.rotation.y += dt * spd;
+  swordPivot.rotation.x = Math.sin(simT * 2.4) * 0.46;
+  swordPivot.rotation.z = Math.cos(simT * 1.9) * 0.32;
+  swordPivot.updateMatrixWorld(true);
+  _base.set(0, 0, 1.35).applyMatrix4(swordPivot.matrixWorld);
+  _tip.set(0, 0, 4.25).applyMatrix4(swordPivot.matrixWorld);
+  flameRibbon.update(dt, simT, true, _base, _tip, 1.0);
+
+  // Continuous trail sparks & rising shrine embers
+  if (Math.random() < dt * 55) {
+    sparkPool.spawn({
+      pos: [_tip.x, _tip.y, _tip.z],
+      vel: [(Math.random() - 0.5) * 2.2, 0.8 + Math.random() * 2.4, (Math.random() - 0.5) * 2.2],
+      gravity: 7.5,
+      bounce: true,
+      life: 0.4 + Math.random() * 0.4,
+      size0: 0.14,
+      size1: 0.02,
+      stretch: 3.2,
+      mode: 1,
+      color0: [activeGlowColor.r * 0.25, activeGlowColor.g * 0.25, activeGlowColor.b * 0.25],
+      color1: [1.0, 0.35, 0.08],
+      hdr: 3.0,
+    });
+  }
+
+  // Shockwave dome expansion
+  if (shockSphere.visible) {
+    const p = shockUniforms.uProgress.value + dt * 1.45;
+    shockUniforms.uProgress.value = p;
+    const rad = 0.8 + p * 7.8;
+    shockSphere.scale.set(rad, rad * 0.65, rad);
+    if (p >= 1.0) shockSphere.visible = false;
+  }
+
+  // Lightning bolt fade & flicker
+  if (boltLife > 0) {
+    boltLife -= dt;
+    boltGroup.visible = boltLife > 0 && (Math.floor(boltLife * 45) % 2 === 0 || boltLife > 0.25);
+  } else {
+    boltGroup.visible = false;
+  }
+
+  // Water wave simulation + dynamic light reflection
+  stepWater(Math.max(0.004, dt));
+  waterUniforms.uTime.value = simT;
+  waterUniforms.uGlowColor.value.lerp(activeGlowColor, 0.15);
+  waterUniforms.uGlowPower.value += ((boltLife > 0 ? 3.2 : 1.45) - waterUniforms.uGlowPower.value) * 0.14;
+  rayMat.uniforms.uTime.value = simT;
+
+  sparkPool.update(dt);
+  flashLights.update(dt);
+  controls.update();
+
+  // Subtle camera impact shake
+  if (shakeAmp > 0.002) {
+    camera.position.x += (Math.random() - 0.5) * shakeAmp;
+    camera.position.y += (Math.random() - 0.5) * shakeAmp * 0.7;
+    shakeAmp *= Math.exp(-8.5 * rawDt);
+  }
+
+  post.render();
+}
+animate();
+window.__EXAMPLE__ = {
+  THREE,
+  renderer,
+  scene,
+  camera,
+  post,
+  sparkPool,
+  flameRibbon,
+  flashLights,
+  shockSphere,
+  boltGroup,
+  stepWater,
+  dropRipple,
+  castFlameSlash,
+  castLightning,
+  castEmberVortex,
+  setAutoShow(on) { autoShow = !!on; },
+};
+</script>
+</body>
+</html>

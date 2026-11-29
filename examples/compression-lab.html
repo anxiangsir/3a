@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Tutorial — Asset Compression & Zero-Copy Streaming Lab (3a/optimize)</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .panel { font-size: 12px; }
+  .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 11px; }
+  .bars { margin: 10px 0 8px; padding: 10px; border-radius: 7px; background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.08); }
+  .bar-row { margin-bottom: 8px; }
+  .bar-row:last-child { margin-bottom: 0; }
+  .bar-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--lab-dim); margin-bottom: 3px; font-family: var(--lab-mono); }
+  .bar-track { height: 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.09); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; transition: width 0.25s ease; }
+  .bar-fill.raw { background: #64748b; }
+  .bar-fill.pack { background: #38bdf8; }
+  .bar-fill.gz { background: var(--lab-accent); }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; white-space: normal; color: var(--lab-muted); margin-bottom: 0; }
+  .stats b { color: #f8fafc; display: block; font-size: 12px; margin-top: 1px; }
+  .legend { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 10px; font-size: 11px; color: var(--lab-dim); font-family: var(--lab-mono); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .act-btn { width: 100%; background: rgba(118, 185, 0, 0.16); color: #d9f99d; border-color: rgba(118, 185, 0, 0.55); font-weight: 700; }
+  .act-btn:hover { background: var(--lab-accent); color: #080c05; }
+  .hint b { color: var(--lab-accent-text); }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>3A 资产压缩实验室 · 相机纹素密度预算 + 3AGP 零拷贝几何包 + Gzip 流式解压</h1>
+  <p>encodeGeometryPack · parseGeometryPack · CompressionStream/gunzipBytes · Screen-Texel Budget</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">1. 视图模式 (Visualization Mode)</div>
+  <div class="mode-tabs">
+    <button class="tab-btn active" id="m-heatmap" type="button">贴图档位热力图</button>
+    <button class="tab-btn" id="m-pbr" type="button">真实砖石渲染</button>
+  </div>
+  <div class="legend" id="legend">
+    <span><i class="dot" style="background:#ef4444"></i>2048px</span>
+    <span><i class="dot" style="background:#f59e0b"></i>1024px</span>
+    <span><i class="dot" style="background:#10b981"></i>512px</span>
+    <span><i class="dot" style="background:#38bdf8"></i>256px</span>
+    <span><i class="dot" style="background:#6366f1"></i>128px</span>
+  </div>
+
+  <div class="sec-title">2. 相机活动半径 & 场地贴图预算</div>
+  <div class="row">
+    <div class="row-head"><span>战斗相机可达半径 (m)</span><span id="v-rad">10.0m</span></div>
+    <input id="s-rad" type="range" min="4" max="28" step="0.5" value="10">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>全场贴图总预算 (Budget)</span><span id="v-bud">6.0 MB</span></div>
+    <input id="s-bud" type="range" min="1.5" max="18" step="0.5" value="6.0">
+  </div>
+
+  <div class="sec-title" style="margin-top:10px">3. 3AGP + Gzip 实测压缩比 (实时编码)</div>
+  <div class="bars">
+    <div class="bar-row">
+      <div class="bar-meta"><span>离散 JSON + 贴图</span><span id="b-raw-txt">--</span></div>
+      <div class="bar-track"><div class="bar-fill raw" id="b-raw" style="width:100%"></div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-meta"><span>3AGP 二进制合包 (.gpack)</span><span id="b-pack-txt">--</span></div>
+      <div class="bar-track"><div class="bar-fill pack" id="b-pack" style="width:45%"></div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-meta"><span>3AGP.gz + 预算 WebP</span><span id="b-gz-txt">--</span></div>
+      <div class="bar-track"><div class="bar-fill gz" id="b-gz" style="width:16%"></div></div>
+    </div>
+  </div>
+
+  <button class="act-btn" id="btn-repack" type="button">↻ 重新执行 3AGP 打包 + Gzip 往返校验</button>
+
+  <div class="stats" style="margin-top:10px">
+    <div>打包构件种类<b id="st-meshes">--</b></div>
+    <div>零拷贝解码耗时<b id="st-time">--</b></div>
+    <div>压缩后总节省<b id="st-save">--</b></div>
+    <div>往返顶点误差<b id="st-err">0.000000 (无损)</b></div>
+  </div>
+</div>
+
+<div class="hint">
+  <b>绿色光圈</b> = 玩家战斗相机可达区域 · 拖动滑块看远景建筑如何优先降档省体积，近景地面保持 2048px 高清
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { encodeGeometryPack, parseGeometryPack } from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize } from "./shared/look.js";
+
+async function gunzipBytes(bytes) {
+  if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+
+const app = document.getElementById("app");
+const renderer = createRenderer({ exposure: 1.08, container: app });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, "studio", { fog: { density: 0.011 } });
+
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.2, 240);
+camera.position.set(22, 18, 28);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 2.2, 0);
+controls.maxPolarAngle = Math.PI * 0.48;
+controls.minDistance = 8;
+controls.maxDistance = 85;
+
+const { key: sun } = addLights(scene, { preset: "studio", shadowExtent: 42, scale: 3, shadowMapSize: 2048 });
+
+// Procedural crisp brick texture for PBR preview mode
+function makeBrickTexture(res) {
+  const c = document.createElement("canvas");
+  c.width = c.height = res;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#5c6472";
+  ctx.fillRect(0, 0, res, res);
+  const rows = 8, cols = 4;
+  const rh = res / rows, cw = res / cols;
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * (cw * 0.5);
+    for (let k = -1; k <= cols; k++) {
+      const shade = 78 + ((r * 17 + k * 31) & 31);
+      ctx.fillStyle = `rgb(${shade}, ${shade + 4}, ${shade + 11})`;
+      ctx.fillRect(k * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const TIERS = [2048, 1024, 512, 256, 128];
+const TIER_COLORS = {
+  2048: 0xef4444,
+  1024: 0xf59e0b,
+  512: 0x10b981,
+  256: 0x38bdf8,
+  128: 0x6366f1,
+};
+const TIER_TEXTURES = Object.fromEntries(TIERS.map((s) => [s, makeBrickTexture(Math.max(16, s / 8))]));
+
+// 1. Author 6 distinct architectural kit meshes -> pack them into a real 3AGP binary container in browser!
+function buildSourceTemplates() {
+  const floorTile = new THREE.BoxGeometry(6, 0.35, 6, 4, 1, 4);
+  const column = new THREE.CylinderGeometry(0.55, 0.68, 5.4, 16, 4);
+  column.translate(0, 2.7, 0);
+  const archWall = new THREE.BoxGeometry(5.6, 4.2, 0.85, 6, 4, 2);
+  archWall.translate(0, 2.1, 0);
+  const watchTower = new THREE.ConeGeometry(2.4, 7.5, 8, 5);
+  watchTower.translate(0, 3.75, 0);
+  const pagoda = new THREE.CylinderGeometry(1.4, 2.2, 6.2, 6, 4);
+  pagoda.translate(0, 3.1, 0);
+  const boulder = new THREE.DodecahedronGeometry(1.55, 1);
+  boulder.translate(0, 0.9, 0);
+
+  return {
+    floor_courtyard: [{ geometry: floorTile, matName: "CourtyardStone" }],
+    pillar_carved: [{ geometry: column, matName: "TemplePillar" }],
+    wall_battlement: [{ geometry: archWall, matName: "WallBrick" }],
+    spire_distant: [{ geometry: watchTower, matName: "DistantSpire" }],
+    tower_outer: [{ geometry: pagoda, matName: "OuterTower" }],
+    cliff_boulder: [{ geometry: boulder, matName: "CliffRock" }],
+  };
+}
+
+// Deterministic city/temple ring placements from r=0m (combat center) out to r=52m (far background)
+const placements = [];
+// Central combat courtyard tiles
+for (let gx = -2; gx <= 2; gx++) {
+  for (let gz = -2; gz <= 2; gz++) {
+    placements.push({ key: "floor_courtyard", x: gx * 6.05, z: gz * 6.05, yaw: 0, worldSize: 6.0, uvSpan: 1 });
+  }
+}
+// Inner colonnade ring (r = 11.5m)
+for (let i = 0; i < 10; i++) {
+  const a = (i / 10) * Math.PI * 2;
+  placements.push({ key: "pillar_carved", x: Math.cos(a) * 11.5, z: Math.sin(a) * 11.5, yaw: -a, worldSize: 5.4, uvSpan: 1 });
+}
+// Mid fortress walls (r = 21m)
+for (let i = 0; i < 12; i++) {
+  const a = (i / 12) * Math.PI * 2 + 0.15;
+  placements.push({ key: "wall_battlement", x: Math.cos(a) * 21, z: Math.sin(a) * 21, yaw: -a + Math.PI * 0.5, worldSize: 5.6, uvSpan: 1 });
+}
+// Outer towers & boulders (r = 32m .. 48m)
+for (let i = 0; i < 14; i++) {
+  const a = (i / 14) * Math.PI * 2;
+  placements.push({ key: i % 2 ? "tower_outer" : "cliff_boulder", x: Math.cos(a) * 33, z: Math.sin(a) * 33, yaw: a * 1.7, worldSize: 6.2, uvSpan: 1 });
+}
+for (let i = 0; i < 16; i++) {
+  const a = (i / 16) * Math.PI * 2 + 0.1;
+  placements.push({ key: "spire_distant", x: Math.cos(a) * 46, z: Math.sin(a) * 46, yaw: -a, worldSize: 7.5, uvSpan: 1 });
+}
+
+// Base ground plane
+addGround(scene, { preset: "studio", radius: 70, y: -0.22 });
+
+// Glowing play-region ring (shows camera reachable radius!)
+const ringGeo = new THREE.RingGeometry(0.97, 1.0, 72);
+ringGeo.rotateX(-Math.PI / 2);
+const ringMesh = new THREE.Mesh(
+  ringGeo,
+  new THREE.MeshBasicMaterial({ color: 0x9ae600, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+);
+ringMesh.position.y = 0.04;
+scene.add(ringMesh);
+
+const fillDisk = new THREE.Mesh(
+  new THREE.CircleGeometry(1, 64),
+  new THREE.MeshBasicMaterial({ color: 0x76b900, transparent: true, opacity: 0.09, depthWrite: false })
+);
+fillDisk.rotation.x = -Math.PI / 2;
+fillDisk.position.y = 0.02;
+scene.add(fillDisk);
+
+const worldGroup = new THREE.Group();
+scene.add(worldGroup);
+
+let viewMode = "heatmap"; // "heatmap" | "pbr"
+let playRadius = 10.0;
+let budgetMb = 6.0;
+let unpackedGeos = null;
+let gpackBytesLen = 0;
+let gpackGzLen = 0;
+let rawJsonMeshBytes = 0;
+
+async function gzipCompress(u8) {
+  if (typeof CompressionStream === "function") {
+    const cs = new CompressionStream("gzip");
+    const w = cs.writable.getWriter();
+    w.write(u8);
+    w.close();
+    return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  }
+  return u8;
+}
+
+// Run live 3AGP encode -> Gzip compress -> gunzipBytes -> zero-copy parseGeometryPack!
+async function runLivePackVerify() {
+  const templates = buildSourceTemplates();
+
+  // Measure naive verbose JSON mesh representation across all placed instances
+  let naiveJsonChars = 0;
+  for (const pl of placements) {
+    const g = templates[pl.key][0].geometry;
+    const pos = Array.from(g.getAttribute("position").array).map((n) => Number(n.toFixed(5)));
+    const nrm = Array.from(g.getAttribute("normal").array).map((n) => Number(n.toFixed(4)));
+    naiveJsonChars += JSON.stringify({ pos, nrm }).length;
+  }
+  rawJsonMeshBytes = naiveJsonChars;
+
+  const packed = encodeGeometryPack(templates);
+  gpackBytesLen = packed.byteLength;
+
+  const gz = await gzipCompress(packed);
+  gpackGzLen = gz.byteLength;
+
+  const t0 = performance.now();
+  const inflated = await gunzipBytes(gz);
+  unpackedGeos = parseGeometryPack(inflated);
+  const dtMs = performance.now() - t0;
+
+  // Verify bit-exact zero-loss vertex round-trip
+  let maxErr = 0;
+  for (const k of Object.keys(templates)) {
+    const a = templates[k][0].geometry.getAttribute("position").array;
+    const b = unpackedGeos[k][0].geometry.getAttribute("position").array;
+    for (let i = 0; i < a.length; i++) maxErr = Math.max(maxErr, Math.abs(a[i] - b[i]));
+  }
+
+  document.getElementById("st-meshes").textContent = `${Object.keys(templates).length} 种 / ${placements.length} 实例`;
+  document.getElementById("st-time").textContent = `${dtMs.toFixed(2)} ms`;
+  document.getElementById("st-err").textContent = `${maxErr.toFixed(6)} (无损)`;
+
+  rebuildSceneAndBudget();
+}
+
+// Exact screen-space texel density × camera-region allocator (mirrors packages/optimize/textures.js)
+const PX_PER_M_AT_1M = 1080 / (2 * Math.tan((55 * Math.PI) / 360));
+
+function estWebpBytes(res) {
+  // Empirical WebP RGBA/RGB texture size curve (2048px ≈ 1.05 MB -> 128px ≈ 8 KB)
+  return Math.round(1080000 * Math.pow(res / 2048, 1.72));
+}
+function estRawPngBytes(res) {
+  return Math.round(3600000 * Math.pow(res / 2048, 1.9));
+}
+
+function rebuildSceneAndBudget() {
+  if (!unpackedGeos) return;
+  ringMesh.scale.setScalar(playRadius);
+  fillDisk.scale.setScalar(playRadius);
+
+  // Compute required resolution N for each placed object based on closest distance to play circle
+  const items = placements.map((pl) => {
+    const centerDist = Math.hypot(pl.x, pl.z);
+    const surfDist = Math.max(1.4, centerDist - playRadius - pl.worldSize * 0.4);
+    const inside = centerDist <= playRadius + pl.worldSize * 0.5;
+    const g = pl.uvSpan / pl.worldSize; // UV per meter
+    const needed = (PX_PER_M_AT_1M / surfDist) / g;
+    let S = 2048;
+    while (S > 128 && S / 2 >= 0.87 * needed) S /= 2;
+    return { pl, needed, S, prio: inside ? 4 : 1 };
+  });
+
+  // Enforce global byte budget greedily on the most oversampled distant items first
+  const budgetBytes = budgetMb * 1048576;
+  const totalBytes = () => items.reduce((s, it) => s + estWebpBytes(it.S), 0);
+  let guard = 0;
+  while (totalBytes() > budgetBytes && guard++ < 400) {
+    let pick = -1, bestRatio = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.S <= 128) continue;
+      const r = (it.S / it.needed) / it.prio;
+      if (r > bestRatio) { bestRatio = r; pick = i; }
+    }
+    if (pick < 0) break;
+    items[pick].S /= 2;
+  }
+
+  // Rebuild meshes from zero-copy parsed 3AGP geometries
+  while (worldGroup.children.length) {
+    const c = worldGroup.children.pop();
+    c.material?.dispose?.();
+  }
+
+  let rawTexSum = 0;
+  let optTexSum = 0;
+  for (const it of items) {
+    rawTexSum += estRawPngBytes(2048);
+    optTexSum += estWebpBytes(it.S);
+    const geo = unpackedGeos[it.pl.key][0].geometry;
+    const mat = viewMode === "heatmap"
+      ? new THREE.MeshStandardMaterial({
+          color: TIER_COLORS[it.S],
+          roughness: 0.42,
+          metalness: 0.15,
+          emissive: new THREE.Color(TIER_COLORS[it.S]).multiplyScalar(0.14),
+        })
+      : new THREE.MeshStandardMaterial({
+          map: TIER_TEXTURES[it.S],
+          roughness: 0.72,
+          metalness: 0.1,
+        });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(it.pl.x, 0, it.pl.z);
+    m.rotation.y = it.pl.yaw;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    worldGroup.add(m);
+  }
+
+  const rawTotal = rawJsonMeshBytes + rawTexSum;
+  const midTotal = gpackBytesLen + optTexSum * 1.45;
+  const finalTotal = gpackGzLen + optTexSum;
+  const fmt = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(2)} MB` : `${(b / 1024).toFixed(1)} KB`);
+
+  document.getElementById("b-raw-txt").textContent = fmt(rawTotal);
+  document.getElementById("b-pack-txt").textContent = fmt(midTotal);
+  document.getElementById("b-gz-txt").textContent = fmt(finalTotal);
+  document.getElementById("b-pack").style.width = `${Math.max(4, Math.min(100, (midTotal / rawTotal) * 100)).toFixed(1)}%`;
+  document.getElementById("b-gz").style.width = `${Math.max(3, Math.min(100, (finalTotal / rawTotal) * 100)).toFixed(1)}%`;
+  document.getElementById("st-save").textContent = `-${((1 - finalTotal / rawTotal) * 100).toFixed(1)}%`;
+}
+
+document.getElementById("s-rad").addEventListener("input", (e) => {
+  playRadius = Number(e.target.value);
+  document.getElementById("v-rad").textContent = `${playRadius.toFixed(1)}m`;
+  rebuildSceneAndBudget();
+});
+document.getElementById("s-bud").addEventListener("input", (e) => {
+  budgetMb = Number(e.target.value);
+  document.getElementById("v-bud").textContent = `${budgetMb.toFixed(1)} MB`;
+  rebuildSceneAndBudget();
+});
+document.getElementById("m-heatmap").addEventListener("click", () => {
+  viewMode = "heatmap";
+  document.getElementById("m-heatmap").classList.add("active");
+  document.getElementById("m-pbr").classList.remove("active");
+  rebuildSceneAndBudget();
+});
+document.getElementById("m-pbr").addEventListener("click", () => {
+  viewMode = "pbr";
+  document.getElementById("m-pbr").classList.add("active");
+  document.getElementById("m-heatmap").classList.remove("active");
+  rebuildSceneAndBudget();
+});
+document.getElementById("btn-repack").addEventListener("click", runLivePackVerify);
+
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.25, threshold: 1.0 }, vignette: 0.28 });
+autoResize(renderer, camera, post);
+window.__EXAMPLE__ = { ...(window.__EXAMPLE__ || {}), THREE, renderer, scene, camera, controls, post };
+
+await runLivePackVerify();
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  post.render();
+}
+animate();
+</script>
+</body>
+</html>

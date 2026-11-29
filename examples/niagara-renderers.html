@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3a.js — Niagara renderers (sprite · mesh · ribbon · light · decal · VAT)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d10; color: #e5e7eb; font: 12px/1.4 Inter, Arial, sans-serif; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+  #hud { position: fixed; left: 10px; top: 8px; max-width: 46vw; pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #hud h1 { font-size: 14px; margin: 0 0 4px; }
+  #hud pre { margin: 0; white-space: pre-wrap; font: 11px/1.35 ui-monospace, Consolas, monospace; color: #cbd5e1; }
+  #labels div { position: fixed; transform: translate(-50%, 0); font: 11px ui-monospace, Consolas, monospace; color: #fde68a; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: nowrap; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../node_modules/three/build/three.module.js",
+    "three/addons/": "../node_modules/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="labels"></div>
+<div id="hud"><h1>Niagara renderers — real recipes, textures, meshes; synthetic particles</h1><pre id="stats">loading…</pre></div>
+<!--
+  Query: ?vfx2=<url of wukong-all extract/artifacts/vfx2/> (default /vfx2/), ?view=overview|sprites|meshes|ribbons|lights|decals|vat,
+  ?t=<seconds> freezes time (deterministic screenshots), ?check=1 compiles every material of the top-60 families.
+-->
+<script type="module" src="./niagara-renderers.js"></script>
+</body>
+</html>

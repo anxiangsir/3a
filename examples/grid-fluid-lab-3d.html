@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Grid Fluid Lab — ST-FLIP vs FLIP dam break · GPU stable-fluids smoke/fire billboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  table.stats { width: 100%; border-collapse: collapse; font-size: 10.5px; white-space: normal; }
+  table.stats th { text-align: left; color: var(--lab-muted); font-weight: 600; padding: 2px 0; }
+  table.stats td { padding: 2px 0; color: #e2e8f0; text-align: right; }
+  table.stats td.flip { color: #ff9f6e; } table.stats td.st { color: #7dd3fc; }
+  .label3d { position: fixed; z-index: 5; pointer-events: none; font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
+    font-family: var(--lab-mono); text-shadow: 0 1px 3px #000; }
+  @media (max-width: 680px), (max-height: 440px) { .label3d { display: none; } }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>Grid Fluid Lab · ST-FLIP (Braun et al. 2026) vs FLIP (Zhu &amp; Bridson 2005) · Stable-Fluids smoke billboard</h1>
+  <p id="hud-line">3D dam break · 左: FLIP + ghost-fluid 表面重建 · 右: ST-FLIP 时空采样 + 相场投影 · 同一 CFL 目标步长</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Time step (CFL number, both solvers)</div>
+  <div class="row">
+    <div class="row-head"><span>CFL · Δt = CFL·Δx / √(2gH) (one step per frame, both solvers)</span><span id="v-cfl">4</span></div>
+    <input id="s-cfl" type="range" min="1" max="16" step="1" value="4">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Grid resolution (cells along x)</span><span id="v-res">32</span></div>
+    <input id="s-res" type="range" min="16" max="48" step="8" value="32">
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-run" type="button">运行: 开</button>
+    <button class="mini-btn" id="btn-reset" type="button">重置 dam break</button>
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn" id="btn-sync" type="button">ST 去抖动渲染: 开</button>
+    <button class="mini-btn" id="btn-obst" type="button">障碍物: 关</button>
+  </div>
+  <div class="sec-title">Live numbers (per video frame)</div>
+  <table class="stats">
+    <tr><th></th><th style="text-align:right;color:#ff9f6e">FLIP</th><th style="text-align:right;color:#7dd3fc">ST-FLIP</th></tr>
+    <tr><th>Δt (s) / sim speed</th><td class="flip" id="f-steps">-</td><td class="st" id="st-steps">-</td></tr>
+    <tr><th>ms / frame (sim)</th><td class="flip" id="f-ms">-</td><td class="st" id="st-ms">-</td></tr>
+    <tr><th>actual CFL</th><td class="flip" id="f-cfl">-</td><td class="st" id="st-cfl">-</td></tr>
+    <tr><th>liquid cells</th><td class="flip" id="f-liq">-</td><td class="st" id="st-liq">-</td></tr>
+    <tr><th>volume / V0</th><td class="flip" id="f-vol">-</td><td class="st" id="st-vol">-</td></tr>
+    <tr><th>surface aliasing (z-RMS)</th><td class="flip" id="f-zr">-</td><td class="st" id="st-zr">-</td></tr>
+    <tr><th>kinetic energy</th><td class="flip" id="f-ke">-</td><td class="st" id="st-ke">-</td></tr>
+    <tr><th>PCG iterations</th><td class="flip" id="f-pcg">-</td><td class="st" id="st-pcg">-</td></tr>
+    <tr><th>δt clamped %</th><td class="flip" id="f-cl">-</td><td class="st" id="st-cl">-</td></tr>
+  </table>
+  <div class="sec-title">GPU smoke / fire billboard (Stam 1999 · Fedkiw 2001)</div>
+  <div class="row">
+    <div class="row-head"><span>Vorticity confinement ε</span><span id="v-vort">1.5</span></div>
+    <input id="s-vort" type="range" min="0" max="5" step="0.1" value="1.5">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Thermal buoyancy β</span><span id="v-buoy">20</span></div>
+    <input id="s-buoy" type="range" min="0" max="60" step="1" value="20">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Jacobi iterations</span><span id="v-jac">40</span></div>
+    <input id="s-jac" type="range" min="2" max="120" step="2" value="40">
+  </div>
+  <div class="row-head"><span>smoke submit ms/step · divergence rms</span><span id="v-smoke">-</span></div>
+</div>
+
+<div class="hint"><b>拖拽鼠标</b> 环绕观察 · <b>CFL 滑块</b> 放大时间步，观察左侧 FLIP 的表面混叠/体积损失 · 右侧 ST-FLIP 保持连贯 · <b>?qa=1</b> 固定种子</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { SpriteLayer, createSeededRng, FlipFluid, GpuSmoke2D, macDivergence } from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize } from "./shared/look.js";
+
+const QA = new URLSearchParams(location.search).has("qa");
+const SEED = 7;
+
+// ============================================================================
+// Renderer, scene, camera
+// ============================================================================
+const renderer = createRenderer({ preset: "dusk" });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, "dusk", { fog: { near: 5, far: 16 } });
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.05, 80);
+camera.position.set(1.7, 1.0, 3.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0.2, 0.2, 0);
+controls.maxPolarAngle = Math.PI * 0.49;
+addLights(scene, { preset: "dusk", shadowExtent: 2.5, shadowMapSize: 1024, scale: 0.3 });
+addGround(scene, { preset: "dusk", radius: 18, y: -0.002, gridSpacing: 0.5 });
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.25, radius: 0.5, threshold: 1.0 }, vignette: 0.28 });
+
+// ============================================================================
+// Two dam breaks: FLIP (left) and ST-FLIP (right), same seed, same CFL target
+// ============================================================================
+const TANK = { w: 1.0, h: 0.5, d: 0.5 };
+const WATER = { w: 0.35, h: 0.3 };
+const GAP = 0.25;
+const slots = [
+  { name: "FLIP", method: "flip", color: new THREE.Color(0xff9f6e), x0: -TANK.w - GAP / 2 },
+  { name: "ST-FLIP", method: "stflip", color: new THREE.Color(0x7dd3fc), x0: GAP / 2 },
+];
+let res = 32;
+let cflTarget = 4;
+let running = true;
+let unjitter = true;
+let obstacle = false;
+let V0 = 1;
+
+const pointMat = (tint) =>
+  new THREE.ShaderMaterial({
+    uniforms: { uTint: { value: tint }, uSize: { value: 1 } },
+    vertexShader: /* glsl */ `
+      attribute vec3 velocity; uniform float uSize; varying float vSpeed;
+      void main() { vSpeed = length(velocity); vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = uSize * 9.0 / max(-mv.z, 0.2); gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uTint; varying float vSpeed;
+      void main() { vec2 q = gl_PointCoord - 0.5; if (dot(q, q) > 0.25) discard;
+        float s = clamp(vSpeed / 3.0, 0.0, 1.0);
+        vec3 c = mix(uTint * 0.45, mix(uTint, vec3(1.0), 0.6), s) * (1.0 - 1.2 * dot(q, q));
+        gl_FragColor = vec4(c, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+    transparent: false,
+  });
+
+function makeSim(slot) {
+  const nx = res, ny = Math.round(res * (TANK.h / TANK.w)), nz = Math.round(res * (TANK.d / TANK.w));
+  const dx = TANK.w / nx;
+  const fluid = new FlipFluid({ nx, ny, nz, dx, origin: [slot.x0, 0, -TANK.d / 2], method: slot.method, rng: createSeededRng(SEED), maxParticles: nx * ny * nz * 6 });
+  if (obstacle) fluid.addSolidBox([slot.x0 + 0.62, 0, -0.08], [slot.x0 + 0.7, 0.22, 0.08]);
+  fluid.addParticleBox([slot.x0, 0, -1], [slot.x0 + WATER.w, WATER.h, 1]);
+  return fluid;
+}
+
+function makeView(slot) {
+  const fluid = makeSim(slot);
+  const geo = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(fluid.renderPositions, 3).setUsage(THREE.DynamicDrawUsage);
+  const velAttr = new THREE.BufferAttribute(fluid.velocities, 3).setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute("position", posAttr);
+  geo.setAttribute("velocity", velAttr);
+  geo.setDrawRange(0, fluid.count);
+  const points = new THREE.Points(geo, pointMat(slot.color));
+  points.frustumCulled = false;
+  scene.add(points);
+  const box = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(TANK.w, TANK.h, TANK.d)),
+    new THREE.LineBasicMaterial({ color: slot.color, transparent: true, opacity: 0.55 }),
+  );
+  box.position.set(slot.x0 + TANK.w / 2, TANK.h / 2, 0);
+  scene.add(box);
+  let obstMesh = null;
+  if (obstacle) {
+    obstMesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.16), new THREE.MeshStandardMaterial({ color: 0x3a4250, roughness: 0.7 }));
+    obstMesh.position.set(slot.x0 + 0.66, 0.11, 0);
+    obstMesh.castShadow = obstMesh.receiveShadow = true;
+    scene.add(obstMesh);
+  }
+  const label = document.createElement("div");
+  label.className = "label3d";
+  label.style.color = `#${slot.color.getHexString()}`;
+  label.textContent = slot.name;
+  document.body.appendChild(label);
+  return { slot, fluid, geo, posAttr, velAttr, points, box, obstMesh, label, stats: { steps: 0, ms: 0, zr: 0, vol: 1, ke: 0 } };
+}
+
+let views = [];
+function rebuild() {
+  for (const v of views) {
+    scene.remove(v.points, v.box);
+    if (v.obstMesh) scene.remove(v.obstMesh);
+    v.geo.dispose();
+    v.points.material.dispose();
+    v.label.remove();
+  }
+  views = slots.map(makeView);
+  V0 = volumeEstimate(views[0].fluid);
+}
+
+// Volume estimate Σ min(count/ppc, 1) and z-RMS of the column depth (the dam break is z-invariant: variation = aliasing).
+function volumeEstimate(f) {
+  f._classify();
+  let v = 0;
+  const c = f.cellParticles;
+  for (let i = 0; i < c.length; i++) v += Math.min(c[i] / f.ppc, 1);
+  return v;
+}
+function aliasingEstimate(f) {
+  const { nx, ny, nz } = f;
+  const c = f.cellParticles;
+  let zr = 0;
+  for (let i = 0; i < nx; i++) {
+    let m = 0;
+    const col = new Array(nz);
+    for (let k = 0; k < nz; k++) {
+      let s = 0;
+      for (let j = 0; j < ny; j++) s += Math.min(c[i + nx * (j + ny * k)] / f.ppc, 1);
+      col[k] = s;
+      m += s;
+    }
+    m /= nz;
+    for (let k = 0; k < nz; k++) zr += (col[k] - m) ** 2;
+  }
+  return Math.sqrt(zr / (nx * nz));
+}
+function kineticEnergy(f) {
+  let e = 0;
+  const v = f.velocities;
+  for (let p = 0; p < f.count; p++) e += v[p * 3] ** 2 + v[p * 3 + 1] ** 2 + v[p * 3 + 2] ** 2;
+  return f.count ? e / f.count : 0;
+}
+
+// ============================================================================
+// GPU smoke/fire panel → SpriteLayer billboard
+// ============================================================================
+const smoke = new GpuSmoke2D(renderer, { width: 128, height: 128, pressureIterations: 40, vorticity: 1.5, buoyancyBeta: 20, buoyancyAlpha: 1.5, openTop: true, smokeColor: [0.5, 0.5, 0.56], smokeOpacity: 0.85, fireGain: 0.8, fireThreshold: 0.15 });
+const fireEmitter = smoke.addEmitter({ x: 64, y: 14, radius: 6, density: 1.2, temperature: 1.6, vx: 0, vy: 25 });
+smoke.addEmitter({ x: 36, y: 22, radius: 3, density: 0.8, temperature: 0, vx: 60, vy: 0 });
+smoke.setObstacleCircle(78, 70, 9).updateObstacles();
+const CONST_CURVE = { n: 2, stride: 1, lut: new Float32Array([1, 1]) };
+const billboard = new SpriteLayer(scene, smoke.texture, { blend: "normal", max: 4, gain: 1, bright: 1.0, curves: [CONST_CURVE] });
+billboard.spawn(0, 0.9, -1.1, 0, 0, 0, { life: 1e9, size: [1.5, 1.5], color: [1, 1, 1], alpha: 1, alphaCurve: 0, sizeCurve: 0, rot: 0 });
+const billboardFrame = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.PlaneGeometry(1.5, 1.5)),
+  new THREE.LineBasicMaterial({ color: 0x9ae600, transparent: true, opacity: 0.3 }),
+);
+billboardFrame.position.set(0, 0.9, -1.1);
+scene.add(billboardFrame);
+const smokeDivBuf = new Float32Array(smoke.width * smoke.height * 4);
+let smokeDivRms = 0;
+let smokeMs = 0;
+let smokeFrame = 0;
+
+// ============================================================================
+// UI
+// ============================================================================
+const $ = (id) => document.getElementById(id);
+const bind = (slider, label, fn, fmt = (v) => v) => {
+  const el = $(slider);
+  const apply = () => { $(label).textContent = fmt(+el.value); fn(+el.value); };
+  el.addEventListener("input", apply);
+  apply();
+};
+bind("s-cfl", "v-cfl", (v) => { cflTarget = v; });
+bind("s-res", "v-res", (v) => { if (v !== res) { res = v; rebuild(); } });
+bind("s-vort", "v-vort", (v) => { smoke.vorticity = v; }, (v) => v.toFixed(2));
+bind("s-buoy", "v-buoy", (v) => { smoke.buoyancyBeta = v; }, (v) => v.toFixed(1));
+bind("s-jac", "v-jac", (v) => { smoke.pressureIterations = v; });
+const toggle = (id, get, set, on, off) => {
+  const b = $(id);
+  const paint = () => { b.classList.toggle("active", get()); b.textContent = get() ? on : off; };
+  b.addEventListener("click", () => { set(!get()); paint(); });
+  paint();
+};
+toggle("btn-run", () => running, (v) => { running = v; }, "运行: 开", "运行: 暂停");
+toggle("btn-sync", () => unjitter, (v) => { unjitter = v; }, "ST 去抖动渲染: 开", "ST 去抖动渲染: 关");
+toggle("btn-obst", () => obstacle, (v) => { obstacle = v; rebuild(); }, "障碍物: 开", "障碍物: 关");
+$("btn-reset").addEventListener("click", rebuild);
+rebuild();
+
+const fmt = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : "-");
+function updateStats() {
+  for (const [prefix, v] of [["f", views[0]], ["st", views[1]]]) {
+    const f = v.fluid, s = v.stats;
+    $(`${prefix}-steps`).textContent = s.steps;
+    $(`${prefix}-ms`).textContent = fmt(s.ms, 1);
+    $(`${prefix}-cfl`).textContent = fmt((f.stats.maxSpeed * f.lastDt) / f.dx, 1);
+    $(`${prefix}-liq`).textContent = f.stats.liquidCells;
+    $(`${prefix}-vol`).textContent = fmt(s.vol, 3);
+    $(`${prefix}-zr`).textContent = fmt(s.zr, 3);
+    $(`${prefix}-ke`).textContent = fmt(s.ke, 2);
+    $(`${prefix}-pcg`).textContent = f.stats.pcgIterations;
+    $(`${prefix}-cl`).textContent = fmt(f.stats.clampedFraction * 100, 1);
+  }
+  $("v-smoke").textContent = `${fmt(smokeMs, 1)} ms · div ${smokeDivRms.toExponential(1)}`;
+}
+
+const _lp = new THREE.Vector3();
+function placeLabels() {
+  for (const v of views) {
+    _lp.set(v.slot.x0 + TANK.w / 2, TANK.h + 0.08, 0).project(camera);
+    v.label.style.left = `${((_lp.x + 1) / 2) * window.innerWidth - 24}px`;
+    v.label.style.top = `${((1 - _lp.y) / 2) * window.innerHeight}px`;
+    v.label.style.display = _lp.z < 1 ? "block" : "none";
+  }
+}
+
+autoResize(renderer, camera, post);
+
+// ============================================================================
+// Main loop: one solver step per rendered frame with Δt = CFL·Δx/√(2gH) (same step count for both solvers, as in
+// the paper's fixed-CFL comparisons); the smoke advances one 1/30 s video frame.
+// ============================================================================
+const FRAME_DT = 1 / 30;
+const UMAX = Math.sqrt(2 * 9.81 * WATER.h);
+let frames = 0;
+let lastT = performance.now();
+function stepFrame() {
+  const dt = (cflTarget * (TANK.w / res)) / UMAX;
+  for (const v of views) {
+    const t0 = performance.now();
+    v.fluid.step(dt);
+    v.stats.steps = `${dt.toFixed(3)} / ${(dt / FRAME_DT).toFixed(1)}×`;
+    v.stats.ms = performance.now() - t0;
+    v.stats.vol = volumeEstimate(v.fluid) / V0;
+    v.stats.zr = aliasingEstimate(v.fluid);
+    v.stats.ke = kineticEnergy(v.fluid);
+  }
+  if (views[0].fluid.time > 4) rebuild();
+  const t1 = performance.now();
+  smoke.step(FRAME_DT);
+  smokeMs = performance.now() - t1;
+  if (++smokeFrame % 30 === 0) {
+    smoke.readVelocity(smokeDivBuf);
+    smokeDivRms = macDivergence(smokeDivBuf, smoke.obstacleMask, smoke.width, smoke.height, true).rms;
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  if (running) stepFrame();
+  for (const v of views) {
+    if (unjitter) v.fluid.getRenderPositions();
+    else v.fluid.renderPositions.set(v.fluid.positions.subarray(0, v.fluid.count * 3));
+    v.geo.setDrawRange(0, v.fluid.count);
+    v.posAttr.needsUpdate = true;
+    v.velAttr.needsUpdate = true;
+  }
+  billboard.update(dt);
+  controls.update();
+  placeLabels();
+  if (frames++ % 6 === 0) updateStats();
+  post.render();
+}
+if (QA) {
+  for (let i = 0; i < 20; i++) stepFrame();
+}
+animate();
+
+window.__EXAMPLE__ = {
+  THREE,
+  renderer,
+  scene,
+  camera,
+  smoke,
+  billboard,
+  fireEmitter,
+  get fluids() { return views.map((v) => v.fluid); },
+  get stats() { return views.map((v) => ({ ...v.stats, method: v.slot.method })); },
+  stepFrame,
+  setCfl(v) { cflTarget = v; $("s-cfl").value = v; $("v-cfl").textContent = v; },
+  setRunning(on) { running = !!on; },
+  reset: rebuild,
+};
+</script>
+</body>
+</html>

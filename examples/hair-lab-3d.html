@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Hair Lab — Single / Dual Scattering / M2 Volumetric Multiple Scattering</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top p { white-space: pre-line; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+  .seg2 { grid-template-columns: repeat(2, 1fr); }
+  .stats { white-space: pre; margin-top: 6px; }
+  #lab-left { left: 16px; } #lab-right { right: 350px; }
+  #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(255,255,255,0.35); z-index: 8; pointer-events: none; }
+  #patch { position: fixed; z-index: 8; border: 1px dashed #facc15; pointer-events: none; display: none; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="divider"></div>
+<div id="patch"></div>
+<div class="split-label" id="lab-left">Dual scattering</div>
+<div class="split-label" id="lab-right">M2 volumetric</div>
+
+<div class="hud-top">
+  <h1>Hair Lab · 毛发多次散射（BM2 Dual Scattering vs M2 Volumetric Approximation）</h1>
+  <p id="info">loading…</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Subject</div>
+  <div class="seg seg2">
+    <button class="mini-btn active" data-subject="fur" type="button">Fur creature</button>
+    <button class="mini-btn" data-subject="hair" type="button">Long hair</button>
+  </div>
+  <div class="sec-title">Multiple scattering</div>
+  <div class="seg">
+    <button class="mini-btn" data-mode="single" type="button">Single</button>
+    <button class="mini-btn" data-mode="dual" type="button">Dual (BM2)</button>
+    <button class="mini-btn active" data-mode="m2" type="button">M2</button>
+  </div>
+  <div class="seg seg2">
+    <button class="mini-btn" id="btn-split" type="button">Split: off</button>
+    <button class="mini-btn active" id="btn-auto" type="button">Light orbit: on</button>
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Hair color (dark → blond → white)</span><span id="v-tone">0.80</span></div>
+    <input id="s-tone" type="range" min="0" max="1" step="0.01" value="0.8">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Light azimuth</span><span id="v-light">40°</span></div>
+    <input id="s-light" type="range" min="0" max="360" step="1" value="40">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Exposure</span><span id="v-exp">1.6</span></div>
+    <input id="s-exp" type="range" min="0.3" max="5" step="0.05" value="1.6">
+  </div>
+  <button class="mini-btn" id="btn-ref" type="button" style="width:100%">Measure vs path-traced patch (CPU)</button>
+  <div class="stats" id="stats"></div>
+</div>
+
+<div class="hint"><b>拖拽</b> 环绕 · <b>滚轮</b> 缩放 · Split 左半 Dual、右半 M2 · 参考块为显式纤维路径追踪（多次弹射）</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { HairStrands, HairFiberBCSDF, HairRenderer, HAIR_M2_PRESETS, HairPathReference } from "3a/3d";
+
+const qa = new URLSearchParams(location.search).has("qa");
+function seeded(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const app = document.getElementById("app");
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: "high-performance" });
+const dpr = Math.min(window.devicePixelRatio || 1, qa ? 1 : 1.5);
+renderer.setPixelRatio(dpr);
+renderer.setSize(window.innerWidth, window.innerHeight);
+app.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.05, 50);
+camera.position.set(0.7, 0.35, 2.6);
+// Shift the projection so the subject is centered in the area left of the control panel.
+function frameView() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const shift = w > 760 ? 150 : 0;
+  camera.aspect = w / h;
+  camera.setViewOffset(w, h, shift, 0, w, h);
+  camera.updateProjectionMatrix();
+}
+frameView();
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = !qa;
+controls.minDistance = 0.8;
+controls.maxDistance = 6;
+
+const fiber = new HairFiberBCSDF({ sigmaA: HairFiberBCSDF.sigmaAFromHairTone(0.8), betaM: 0.3, betaN: 0.3 });
+const subjects = {
+  fur: () => HairStrands.furBall({ rng: seeded(7), strandCount: qa ? 6000 : 22000, guideCount: 200, radius: qa ? 0.004 : 0.0026 }),
+  hair: () => HairStrands.longHair({ rng: seeded(7), strandCount: qa ? 4000 : 14000, radius: qa ? 0.0035 : 0.0022 }),
+};
+let subject = "fur";
+let strands = subjects.fur();
+const size = () => [Math.floor(window.innerWidth * dpr), Math.floor(window.innerHeight * dpr)];
+let [W, H] = size();
+const hairOpts = (kind) => ({ width: W, height: H, fiber, rng: seeded(3), domSize: 1024, m2: { ...HAIR_M2_PRESETS[kind] } });
+let hair = new HairRenderer(renderer, strands, hairOpts("fur"));
+let hairB = null; // second renderer state for split view (baseline)
+let mode = "m2";
+let split = false;
+let autoLight = !qa;
+let lightAz = 40;
+const lightEl = 50;
+const timing = { single: 0, dual: 0, m2: 0 };
+let refReport = "";
+
+function setLight() {
+  const az = (lightAz * Math.PI) / 180, el = (lightEl * Math.PI) / 180;
+  const d = new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+  for (const r of [hair, hairB]) if (r) r.lightDir.copy(d);
+}
+
+function rebuild(kind) {
+  subject = kind;
+  hair.dispose();
+  hairB?.dispose();
+  hairB = null;
+  strands = subjects[kind]();
+  hair = new HairRenderer(renderer, strands, hairOpts(kind));
+  hair.mode = mode;
+  if (kind === "hair") { camera.position.set(1.2, 0.3, 3.4); controls.target.set(0, -0.3, 0); }
+  else { camera.position.set(0.7, 0.35, 2.6); controls.target.set(0, 0, 0); }
+  for (const o of document.querySelectorAll("[data-subject]")) o.classList.toggle("active", o.dataset.subject === kind);
+  ensureSplit();
+  setLight();
+  refReport = "";
+}
+
+function ensureSplit() {
+  if (split && !hairB) {
+    hairB = new HairRenderer(renderer, strands, hairOpts(subject));
+    hairB.mode = "dual";
+  }
+  document.getElementById("divider").style.display = split ? "block" : "none";
+  document.getElementById("lab-left").style.display = split ? "block" : "none";
+  document.getElementById("lab-right").style.display = split ? "block" : "none";
+}
+
+function setTone(v) {
+  HairFiberBCSDF.sigmaAFromHairTone(v, fiber.sigmaA);
+  fiber.set({});
+  document.getElementById("v-tone").textContent = v.toFixed(2);
+}
+
+for (const b of document.querySelectorAll("[data-mode]")) {
+  b.addEventListener("click", () => {
+    mode = b.dataset.mode;
+    hair.mode = mode;
+    for (const o of document.querySelectorAll("[data-mode]")) o.classList.toggle("active", o === b);
+  });
+}
+for (const b of document.querySelectorAll("[data-subject]")) {
+  b.addEventListener("click", () => {
+    rebuild(b.dataset.subject);
+    for (const o of document.querySelectorAll("[data-subject]")) o.classList.toggle("active", o === b);
+  });
+}
+document.getElementById("btn-split").addEventListener("click", (e) => {
+  split = !split;
+  e.target.textContent = `Split: ${split ? "on" : "off"}`;
+  e.target.classList.toggle("active", split);
+  ensureSplit();
+  setLight();
+});
+document.getElementById("btn-auto").addEventListener("click", (e) => {
+  autoLight = !autoLight;
+  e.target.textContent = `Light orbit: ${autoLight ? "on" : "off"}`;
+  e.target.classList.toggle("active", autoLight);
+});
+document.getElementById("s-tone").addEventListener("input", (e) => setTone(+e.target.value));
+document.getElementById("s-light").addEventListener("input", (e) => {
+  lightAz = +e.target.value;
+  document.getElementById("v-light").textContent = `${lightAz}°`;
+  setLight();
+});
+document.getElementById("s-exp").addEventListener("input", (e) => {
+  document.getElementById("v-exp").textContent = (+e.target.value).toFixed(2);
+});
+
+// Path-traced reference on a small screen patch (progressive, time-sliced) and the error of each mode there.
+const PATCH = 40;
+let refJob = null;
+document.getElementById("btn-ref").addEventListener("click", () => {
+  if (refJob) return;
+  autoLight = false;
+  document.getElementById("btn-auto").textContent = "Light orbit: off";
+  document.getElementById("btn-auto").classList.remove("active");
+  const cx = W / 2 - (window.innerWidth > 760 ? 150 * dpr : 0);
+  const x0 = Math.floor(cx - PATCH / 2), y0 = Math.floor(H / 2 - PATCH / 2);
+  hair.render(camera);
+  const g0 = new Float32Array(PATCH * PATCH * 4), g1 = new Float32Array(PATCH * PATCH * 4);
+  renderer.readRenderTargetPixels(hair.gbuffer, x0, y0, PATCH, PATCH, g0, 0, 0);
+  renderer.readRenderTargetPixels(hair.gbuffer, x0, y0, PATCH, PATCH, g1, 0, 1);
+  const ref = new HairPathReference(strands, { fiber, lightDir: hair.lightDir, lightIrradiance: hair.lightIrradiance, environment: hair.ambient, rng: seeded(11) });
+  const acc = new Float64Array(PATCH * PATCH * 3);
+  const accOdd = new Float64Array(PATCH * PATCH * 3);
+  const tmp = new Float32Array(PATCH * PATCH * 3);
+  const rowG0 = new Float32Array(PATCH * 4), rowG1 = new Float32Array(PATCH * 4);
+  refJob = { spp: 0, target: qa ? 24 : 64, row: 0, x0, y0, acc, accOdd, ref, g0, g1, tmp, rowG0, rowG1, camPos: camera.position.clone(), ms: 0 };
+  const el = document.getElementById("patch");
+  el.style.display = "block";
+  el.style.left = `${x0 / dpr}px`;
+  el.style.top = `${(H - y0 - PATCH) / dpr}px`;
+  el.style.width = el.style.height = `${PATCH / dpr}px`;
+});
+
+function stepReference() {
+  const j = refJob;
+  const t0 = performance.now();
+  while (performance.now() - t0 < 12 && j.spp < j.target) {
+    j.rowG0.set(j.g0.subarray(j.row * PATCH * 4, (j.row + 1) * PATCH * 4));
+    j.rowG1.set(j.g1.subarray(j.row * PATCH * 4, (j.row + 1) * PATCH * 4));
+    j.ref.renderGBuffer(j.rowG0, j.rowG1, PATCH, 1, j.camPos, 1, { out: j.tmp });
+    for (let i = 0; i < PATCH * 3; i++) {
+      j.acc[j.row * PATCH * 3 + i] += j.tmp[i];
+      if (j.spp & 1) j.accOdd[j.row * PATCH * 3 + i] += j.tmp[i];
+    }
+    if (++j.row === PATCH) { j.row = 0; j.spp++; }
+  }
+  j.ms += performance.now() - t0;
+  refReport = `reference patch: ${j.spp}/${j.target} spp (${(j.ms / 1000).toFixed(1)} s CPU)`;
+  if (j.spp < j.target) return;
+  // Compare each mode inside the patch (4x4 block means, relative L2). The noise floor is half the error between
+  // the odd- and even-sample halves of the reference.
+  const errs = {};
+  const keep = hair.mode;
+  const half = Math.floor(j.spp / 2);
+  const odd = new Float32Array(PATCH * PATCH * 4);
+  for (let i = 0; i < PATCH * PATCH; i++) for (let c = 0; c < 3; c++) odd[i * 4 + c] = j.accOdd[i * 3 + c] / half;
+  const evenRef = { acc: j.acc.map((v, i) => v - j.accOdd[i]), spp: j.spp - half };
+  for (const m of ["single", "dual", "m2", "floor"]) {
+    let px = odd, refAcc = evenRef.acc, refSpp = evenRef.spp;
+    if (m !== "floor") {
+      hair.mode = m;
+      for (let f = 0; f < (m === "m2" ? 32 : 1); f++) hair.render(camera);
+      px = new Float32Array(PATCH * PATCH * 4);
+      renderer.readRenderTargetPixels(hair.output, j.x0, j.y0, PATCH, PATCH, px);
+      refAcc = j.acc;
+      refSpp = j.spp;
+    }
+    let num = 0, den = 0, sa = 0, sr = 0;
+    for (let by = 0; by < PATCH; by += 4) for (let bx = 0; bx < PATCH; bx += 4) {
+      const a = [0, 0, 0], r = [0, 0, 0];
+      let n = 0;
+      for (let y = by; y < by + 4; y++) for (let x = bx; x < bx + 4; x++) {
+        const i = y * PATCH + x;
+        if (j.g1[i * 4 + 3] <= 0) continue;
+        n++;
+        for (let c = 0; c < 3; c++) { a[c] += px[i * 4 + c]; r[c] += refAcc[i * 3 + c] / refSpp; }
+      }
+      if (n < 8) continue;
+      for (let c = 0; c < 3; c++) { num += (a[c] / n - r[c] / n) ** 2; den += (r[c] / n) ** 2; sa += a[c] / n; sr += r[c] / n; }
+    }
+    errs[m] = (den > 0 ? Math.sqrt(num / den) : NaN) * (m === "floor" ? 0.5 : 1);
+    errs[`${m}Ratio`] = sa / sr;
+  }
+  hair.mode = keep;
+  refReport = `patch error vs path tracing (${j.spp} spp)\n  single ${errs.single.toFixed(3)}  dual ${errs.dual.toFixed(3)}  M2 ${errs.m2.toFixed(3)}\n  mean / ref: ${errs.singleRatio.toFixed(2)}  ${errs.dualRatio.toFixed(2)}  ${errs.m2Ratio.toFixed(2)}\n  (reference noise floor ${errs.floor.toFixed(3)})`;
+  window.__EXAMPLE__.patchErrors = errs;
+  window.__EXAMPLE__.patchData = { g0: j.g0, g1: j.g1, ref: j.acc.map((v) => v / j.spp), x0: j.x0, y0: j.y0, light: hair.lightDir.clone(), cam: j.camPos };
+  refJob = null;
+  document.getElementById("patch").style.display = "none";
+}
+
+window.addEventListener("resize", () => {
+  frameView();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  [W, H] = size();
+  hair.setSize(W, H);
+  hairB?.setSize(W, H);
+});
+
+setTone(0.8);
+setLight();
+ensureSplit();
+let last = performance.now();
+let frames = 0;
+function frame() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (autoLight) {
+    lightAz = (lightAz + dt * 25) % 360;
+    document.getElementById("s-light").value = String(Math.round(lightAz));
+    document.getElementById("v-light").textContent = `${Math.round(lightAz)}°`;
+    setLight();
+  }
+  controls.update();
+  const exposure = +document.getElementById("s-exp").value;
+  hair.exposure = exposure;
+  hair.render(camera);
+  timing[hair.mode] = timing[hair.mode] * 0.9 + hair.timings.total * 0.1;
+  if (split && hairB) {
+    hairB.exposure = exposure;
+    hairB.render(camera);
+    timing[hairB.mode] = timing[hairB.mode] * 0.9 + hairB.timings.total * 0.1;
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, window.innerWidth / 2, window.innerHeight);
+    hairB.present();
+    renderer.setScissor(window.innerWidth / 2, 0, window.innerWidth / 2, window.innerHeight);
+    hair.present();
+    renderer.setScissorTest(false);
+  } else {
+    hair.present();
+  }
+  if (refJob) stepReference();
+  frames++;
+  const info = document.getElementById("info");
+  info.textContent = `${subject === "fur" ? "fur creature" : "long hair"} · ${strands.strandCount} strands (${strands.guideCount} guides) · ${strands.segmentCount} segments\n` +
+    `mode ${hair.mode} · ${W}×${H} · M2 samples accumulated ${hair.mode === "m2" ? hair.historyLength : 0}`;
+  document.getElementById("stats").textContent =
+    `CPU-side frame submit (ms, EMA)\n  single ${timing.single.toFixed(2)}  dual ${timing.dual.toFixed(2)}  M2 ${timing.m2.toFixed(2)}\n` +
+    `M2 preset a=${hair.m2.a} c=${hair.m2.c} γ=${hair.m2.gamma} octaves=${hair.m2.octaves}\n${refReport}`;
+  if (!qa || frames < 400) requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+window.__EXAMPLE__ = {
+  THREE, renderer, scene, camera, controls, fiber,
+  get hair() { return hair; },
+  get strands() { return strands; },
+  setMode(m) { mode = m; hair.mode = m; },
+  setTone, rebuild,
+  get frames() { return frames; },
+};
+</script>
+</body>
+</html>

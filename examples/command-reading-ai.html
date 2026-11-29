@@ -1,0 +1,1205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js 纯代码读指令 AI 竞技场 — Markov 链 · Path-Signature DTW · N-Gram Trie + MCTS/RHEA</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #090b10; color: #f1f5f9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "PingFang SC", "Microsoft YaHei", sans-serif;
+    user-select: none;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 410px;
+    height: 100vh;
+    width: 100vw;
+  }
+  .stage-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: radial-gradient(circle at 50% 62%, #131926 0%, #090b10 78%);
+    border-right: 1px solid rgba(255,255,255,0.1);
+    overflow: hidden;
+  }
+  .top-banner {
+    padding: 12px 18px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    background: rgba(9, 11, 16, 0.85);
+  }
+  .top-banner h1 {
+    margin: 0; font-size: 15px; font-weight: 700; color: #ffffff;
+  }
+  .top-banner p {
+    margin: 2px 0 0; font-size: 11.5px; color: #94a3b8;
+  }
+  .badge-pure {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; font-weight: 700;
+    color: #c4ff57; background: rgba(118, 185, 0, 0.18);
+    border: 1px solid rgba(154, 230, 0, 0.45);
+    padding: 4px 9px; border-radius: 6px; white-space: nowrap;
+  }
+  #arena {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .bottom-controls {
+    padding: 10px 16px;
+    background: rgba(10, 13, 20, 0.94);
+    border-top: 1px solid rgba(255,255,255,0.09);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .move-strip {
+    display: flex; flex-wrap: wrap; gap: 6px;
+  }
+  .act-btn {
+    appearance: none;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.16);
+    color: #e2e8f0;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12px; font-weight: 600;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .act-btn:hover { border-color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
+  .act-btn kbd {
+    font-family: ui-monospace, monospace; font-size: 10.5px;
+    background: rgba(255,255,255,0.13); padding: 1px 5px; border-radius: 4px; margin-left: 4px; color: #bae6fd;
+  }
+  .bot-strip {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  }
+  .preset-btn {
+    appearance: none;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fde68a;
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 11.5px; font-weight: 600;
+    cursor: pointer;
+  }
+  .preset-btn.active {
+    background: rgba(245, 158, 11, 0.3);
+    border-color: #fbbf24;
+    color: #fff;
+  }
+
+  /* Right Inspector Sidebar */
+  .inspector {
+    background: #0c0f17;
+    overflow-y: auto;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card {
+    background: rgba(18, 23, 35, 0.9);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+  .card-head {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 6px;
+  }
+  .card-title {
+    font-size: 12px; font-weight: 700; color: #f8fafc;
+  }
+  .card-tag {
+    font-family: ui-monospace, monospace; font-size: 10px;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(255,255,255,0.08); color: #94a3b8;
+  }
+  .card-desc {
+    font-size: 11px; color: #94a3b8; line-height: 1.45; margin: 0 0 8px;
+  }
+  .bar-list { display: flex; flex-direction: column; gap: 5px; }
+  .bar-row {
+    display: grid; grid-template-columns: 78px 1fr 42px; align-items: center; gap: 7px;
+    font-family: ui-monospace, monospace; font-size: 11px;
+  }
+  .bar-track {
+    height: 7px; background: rgba(255,255,255,0.07); border-radius: 4px; overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%; border-radius: 4px; transition: width 0.1s linear;
+  }
+  .kv-line {
+    font-family: ui-monospace, monospace; font-size: 11px; color: #cbd5e1;
+    display: flex; justify-content: space-between; margin-bottom: 5px;
+  }
+  .kv-line b { color: #a7f329; }
+  .mode-switch {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px;
+  }
+  .mode-btn {
+    appearance: none;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14);
+    color: #cbd5e1; border-radius: 6px; padding: 5px 6px;
+    font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .mode-btn.active {
+    border-color: #76b900; background: rgba(118, 185, 0, 0.24); color: #d9ff8c;
+  }
+  .seq-tape {
+    display: flex; gap: 4px; flex-wrap: nowrap; overflow: hidden; margin-top: 4px;
+  }
+  .seq-chip {
+    font-family: ui-monospace, monospace; font-size: 10.5px;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #e0f2fe;
+    white-space: nowrap;
+  }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; grid-template-rows: 58vh 42vh; }
+    .stage-wrap { border-right: none; border-bottom: 1px solid rgba(255,255,255,0.1); }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "3a/core": "../build/3a.core.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div class="layout">
+  <div class="stage-wrap">
+    <div class="top-banner">
+      <div>
+        <h1>纯代码“读玩家指令”三合一算法竞技场</h1>
+        <p>零神经网络、零权重文件：实时跑马尔可夫状态表、路径签名流式 DTW 与衰减 N-Gram 前缀树 + MCTS/RHEA 博弈搜索</p>
+      </div>
+      <span class="badge-pure">0 NN · PURE CODE (&lt; 0.3ms/tick)</span>
+    </div>
+
+    <canvas id="arena" width="1040" height="540"></canvas>
+
+    <div class="bottom-controls">
+      <div class="move-strip">
+        <button class="act-btn" data-act="WALK_F">前压<kbd>A</kbd></button>
+        <button class="act-btn" data-act="BACKDASH">后撤无敌<kbd>D</kbd></button>
+        <button class="act-btn" data-act="BLOCK">拉后防<kbd>S</kbd></button>
+        <button class="act-btn" data-act="JUMP_IN">跳入过波<kbd>W</kbd></button>
+        <button class="act-btn" data-act="LIGHT">轻拳<kbd>J</kbd></button>
+        <button class="act-btn" data-act="HEAVY">重斩<kbd>K</kbd></button>
+        <button class="act-btn" data-act="THROW">破防投<kbd>U</kbd></button>
+        <button class="act-btn" data-act="FIREBALL">236P 波<kbd>I</kbd></button>
+        <button class="act-btn" data-act="DP">623P 升龙<kbd>O</kbd></button>
+      </div>
+      <div class="bot-strip">
+        <button class="preset-btn" data-habit="dp_masher">模拟人类套路1：爱搓升龙</button>
+        <button class="preset-btn" data-habit="turtle_throw">套路2：死防偷投</button>
+        <button class="preset-btn" data-habit="zoner">套路3：后撤发波</button>
+        <button class="preset-btn" id="btn-reset">重置回合 (R)</button>
+      </div>
+    </div>
+  </div>
+
+  <aside class="inspector">
+    <!-- Card 0: Planner switch -->
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">AI 反制决策器切换</span>
+        <span class="card-tag" id="perf-tag">0.12 ms</span>
+      </div>
+      <p class="card-desc">切换右侧纯代码搜索器，对比“带 N-Gram 读习惯”和“盲搜”的胜率差距：</p>
+      <div class="mode-switch">
+        <button class="mode-btn active" data-planner="mcts">N-Gram + MCTS</button>
+        <button class="mode-btn" data-planner="rhea">N-Gram + RHEA</button>
+        <button class="mode-btn" data-planner="blind">无预判盲搜</button>
+      </div>
+      <div class="kv-line"><span>近期按键序列 (DFA 解析后):</span><b id="dfa-last">—</b></div>
+      <div class="seq-tape" id="seq-tape"></div>
+    </div>
+
+    <!-- Card 1: Markov Chain (COTB 2026) -->
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">1. m 阶滑动窗口马尔可夫链</span>
+        <span class="card-tag">COTB 2026</span>
+      </div>
+      <p class="card-desc">按「立回 / 贴身 / 远距」分表统计 P(a_t | a_{t-3}..a_{t-1})，超出窗口自动淘汰旧习惯。</p>
+      <div class="kv-line">
+        <span>命中阶数: <b id="mk-order">0 阶</b></span>
+        <span>预判下一招: <b id="mk-top">—</b></span>
+      </div>
+      <div class="bar-list" id="mk-bars"></div>
+    </div>
+
+    <!-- Card 2: Path Signature + Online DTW (IJCAI 2026) -->
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">2. 路径签名 + 流式 DTW 意图识别</span>
+        <span class="card-tag">IJCAI 2026</span>
+      </div>
+      <p class="card-desc">提取玩家走位轨迹的一阶位移与二阶黎维有向面积（抗快慢变速），流式对比 4 条战术意图模板。</p>
+      <div class="kv-line">
+        <span>实时走位意图: <b id="dtw-top">—</b></span>
+        <span>置信度: <b id="dtw-conf">0%</b></span>
+      </div>
+      <div class="bar-list" id="dtw-bars"></div>
+    </div>
+
+    <!-- Card 3: Context N-Gram Trie + MCTS/RHEA (IEEE CoG) -->
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">3. 衰减 N-Gram 字典树 + 前向博弈搜索</span>
+        <span class="card-tag">IEEE CoG</span>
+      </div>
+      <p class="card-desc">带 γ=0.92 指数衰减与 Backoff 退避；MCTS/RHEA 在前向模拟玩家出招时直接按此表采样并选出克制解。</p>
+      <div class="kv-line">
+        <span>当前局面桶: <b id="ng-ctx">mid_neutral</b></span>
+        <span>AI 选出克制招: <b id="mcts-pick">IDLE</b></span>
+      </div>
+      <div class="kv-line">
+        <span>期望收益 (EV): <b id="mcts-ev">0.0</b></span>
+        <span>对策说明: <b id="mcts-reason">观察立回习惯</b></span>
+      </div>
+      <div class="bar-list" id="mcts-bars"></div>
+    </div>
+  </aside>
+</div>
+
+<script type="module">
+import {
+  MotionCommandParser,
+  MarkovCommandPredictor,
+  OnlinePathSignatureDtwRecognizer,
+  ContextNGramTrie,
+  DEFAULT_FIGHTING_MOVES,
+  createFightingForwardModel,
+  OpponentModelMcts,
+  OpponentModelRhea,
+} from "3a/core";
+
+const MOVE_LABELS = {
+  IDLE: "待机",
+  WALK_F: "前压",
+  BACKDASH: "后撤步",
+  BLOCK: "拉后防",
+  JUMP_IN: "跳入斩",
+  LIGHT: "轻拳",
+  HEAVY: "重斩",
+  THROW: "破防投",
+  FIREBALL: "波动拳",
+  DP: "升龙拳",
+};
+
+const GOAL_LABELS = {
+  JUMP_ARC: "空中跳入过波",
+  RUSH_PRESSURE: "地面前压抢投",
+  RETREAT_ZONE: "后撤拉开控场",
+  SHIMMY_BAIT: "前后微调骗招",
+};
+
+// Canvas text has no DOM node for the language switch, so it asks the shared helper for the active label.
+const moveLabel = (k) => __LAB_I18N__.text(MOVE_LABELS[k] || k);
+
+const fm = createFightingForwardModel(DEFAULT_FIGHTING_MOVES, { stageHalfWidth: 380, decisionTicks: 12 });
+
+// 0. DFA Motion Parser (supports raw numpad keys 2->3->6->P or 6->2->3->P!)
+const dfaParser = new MotionCommandParser();
+
+// 1. m-th Order Sliding-Window Markov Chain (m = 3, window = 36 commands)
+const markov = new MarkovCommandPredictor({
+  order: 3,
+  windowSize: 36,
+  smoothing: 0.08,
+  actions: fm.moveList,
+});
+
+// 2. Online Path Signature + Streaming DTW Goal Recognizer
+const goalRecognizer = new OnlinePathSignatureDtwRecognizer({
+  sigWindow: 5,
+  depth: 2,
+  temperature: 0.24,
+  subsequenceMode: true,
+});
+goalRecognizer.registerGoal("JUMP_ARC", [
+  [0.75, 0.0], [0.64, 0.36], [0.52, 0.74], [0.40, 0.88], [0.28, 0.62], [0.18, 0.22], [0.12, 0.0],
+]);
+goalRecognizer.registerGoal("RUSH_PRESSURE", [
+  [0.78, 0.0], [0.65, 0.0], [0.52, 0.0], [0.38, 0.0], [0.25, 0.0], [0.14, 0.0],
+]);
+goalRecognizer.registerGoal("RETREAT_ZONE", [
+  [0.32, 0.0], [0.44, 0.0], [0.56, 0.0], [0.68, 0.0], [0.80, 0.0], [0.92, 0.0],
+]);
+goalRecognizer.registerGoal("SHIMMY_BAIT", [
+  [0.42, 0.0], [0.28, 0.0], [0.20, 0.0], [0.36, 0.0], [0.48, 0.0], [0.30, 0.0], [0.18, 0.0],
+]);
+
+// 3. Context-Bucketed Decaying N-Gram Trie + MCTS & RHEA
+const ngramTrie = new ContextNGramTrie({
+  maxN: 3,
+  decay: 0.92,
+  backoffAlpha: 0.4,
+  actions: fm.moveList,
+});
+
+const mctsModeled = new OpponentModelMcts({
+  forwardModel: fm,
+  opponentModel: ngramTrie,
+  iterations: 160,
+  maxDepth: 3,
+  opponentExploreEps: 0.08,
+});
+const rheaModeled = new OpponentModelRhea({
+  forwardModel: fm,
+  opponentModel: ngramTrie,
+  horizon: 3,
+  populationSize: 18,
+  generations: 10,
+  evalSamples: 4,
+});
+const mctsBlind = new OpponentModelMcts({
+  forwardModel: fm,
+  opponentModel: null,
+  iterations: 160,
+  maxDepth: 3,
+});
+
+let plannerMode = "mcts";
+let autoHabit = null;
+let autoCooldown = 0;
+
+const match = {
+  state: null,
+  aiWins: 0,
+  playerWins: 0,
+  queuedPlayerAction: null,
+  decisionTimer: 0,
+  fxPopups: [],
+  projectiles: [],
+  trailPlayer: [],
+  lastMarkov: null,
+  lastGoal: null,
+  lastSearch: null,
+  lastSearchMs: 0,
+  lastDfaHit: "—",
+  bannerText: "",
+  bannerTimer: 0,
+};
+
+function resetRound(clearModels = false) {
+  if (clearModels) {
+    markov.reset();
+    ngramTrie.reset();
+    goalRecognizer.resetStream();
+    dfaParser.reset();
+    match.aiWins = 0;
+    match.playerWins = 0;
+  }
+  match.state = {
+    ai: { x: -45, hp: 200, maxHp: 200, move: "IDLE", frame: 0, stun: 0, hitUsed: false },
+    player: { x: 45, hp: 200, maxHp: 200, move: "IDLE", frame: 0, stun: 0, hitUsed: false },
+    frame: 0,
+    playerHistory: [],
+  };
+  match.projectiles.length = 0;
+  match.trailPlayer.length = 0;
+  match.decisionTimer = 0;
+  refreshPredictions();
+}
+
+function explainCounter(oppPredAct, aiPick) {
+  if (!oppPredAct) return "收集玩家出招样本中";
+  if (oppPredAct === "DP" && (aiPick === "BLOCK" || aiPick === "BACKDASH")) {
+    return "读出爱搓升龙 → 提前防住等大硬直反打！";
+  }
+  if (oppPredAct === "BLOCK" && aiPick === "THROW") {
+    return "读出死防龟缩 → 直接上前破防指令投！";
+  }
+  if (oppPredAct === "FIREBALL" && aiPick === "JUMP_IN") {
+    return "读出后撤发波 → 提前起跳飞越波动拳重击！";
+  }
+  if (oppPredAct === "THROW" && (aiPick === "DP" || aiPick === "BACKDASH" || aiPick === "LIGHT")) {
+    return "读出上前抢投 → 无敌帧/后撤步精准拆投！";
+  }
+  if (oppPredAct === "JUMP_IN" && aiPick === "DP") {
+    return "读出跳入意图 → 623P 升龙对空迎击！";
+  }
+  return `预判玩家出「${MOVE_LABELS[oppPredAct] || oppPredAct}」→ 选最优帧数解`;
+}
+
+function refreshPredictions() {
+  const s = match.state;
+  const phase = fm.contextOf(s);
+  match.lastMarkov = markov.predict(phase);
+
+  const ctx = phase;
+  const t0 = performance.now();
+  if (plannerMode === "mcts") {
+    match.lastSearch = mctsModeled.search(s);
+  } else if (plannerMode === "rhea") {
+    const r = rheaModeled.search(s);
+    const opp = ngramTrie.predict(ctx, s.playerHistory);
+    match.lastSearch = {
+      action: r.action,
+      expectedValue: r.fitness,
+      opponentPrediction: opp,
+      ranking: r.bestPlan.map((a, idx) => ({ action: `${idx + 1}:${a}`, visits: 10 - idx * 3, meanValue: r.fitness })),
+    };
+  } else {
+    match.lastSearch = mctsBlind.search(s);
+  }
+  match.lastSearchMs = performance.now() - t0;
+  renderInspector(ctx);
+}
+
+function commitDecisionStep(playerAction) {
+  const s = match.state;
+  if (fm.isTerminal(s)) return;
+
+  const ctx = fm.contextOf(s);
+  const phase = ctx;
+
+  // 1. AI chooses its action BEFORE seeing `playerAction` (strictly fair: zero cheating input-buffer peeking!)
+  const t0 = performance.now();
+  let aiAction = "IDLE";
+  if (plannerMode === "mcts") {
+    const res = mctsModeled.search(s);
+    aiAction = res.action;
+    match.lastSearch = res;
+  } else if (plannerMode === "rhea") {
+    const res = rheaModeled.search(s);
+    aiAction = res.action;
+    match.lastSearch = {
+      action: res.action,
+      expectedValue: res.fitness,
+      opponentPrediction: ngramTrie.predict(ctx, s.playerHistory),
+      ranking: res.bestPlan.map((a, i) => ({ action: a, visits: 12 - i * 3, meanValue: res.fitness })),
+    };
+  } else {
+    const res = mctsBlind.search(s);
+    aiAction = res.action;
+    match.lastSearch = res;
+  }
+  match.lastSearchMs = performance.now() - t0;
+
+  // 2. Now both actions execute simultaneously in the forward combat world; AI updates its statistical tables AFTER observing what player did
+  const prevAiHp = s.ai.hp;
+  const prevPlHp = s.player.hp;
+  if (playerAction !== "IDLE") {
+    markov.observe(playerAction, phase);
+    ngramTrie.observe(playerAction, ctx, s.playerHistory);
+  }
+
+  // Feed 2D relative trajectory sample into Online Path-Signature + DTW Recognizer
+  const normDist = Math.min(1, Math.abs(s.ai.x - s.player.x) / 360);
+  const airY = playerAction === "JUMP_IN" ? 0.82 : playerAction === "DP" ? 0.45 : 0.0;
+  match.lastGoal = goalRecognizer.observe([normDist, airY]);
+  if (playerAction === "JUMP_IN") {
+    // Feed arc continuation points so DTW sees the full jump parabola
+    goalRecognizer.observe([Math.max(0.1, normDist - 0.16), 0.75]);
+    match.lastGoal = goalRecognizer.observe([Math.max(0.08, normDist - 0.28), 0.32]);
+  } else if (playerAction === "BACKDASH") {
+    match.lastGoal = goalRecognizer.observe([Math.min(1, normDist + 0.15), 0.0]);
+  } else if (playerAction === "WALK_F") {
+    match.lastGoal = goalRecognizer.observe([Math.max(0.08, normDist - 0.12), 0.0]);
+  }
+
+  if (playerAction === "FIREBALL") {
+    match.projectiles.push({ x: s.player.x - 24, vx: -520, color: "#38bdf8", ttl: 0.55 });
+  }
+  if (aiAction === "FIREBALL") {
+    match.projectiles.push({ x: s.ai.x + 24, vx: 520, color: "#a3e635", ttl: 0.55 });
+  }
+
+  match.state = fm.stepMacro(s, aiAction, playerAction);
+  match.trailPlayer.push({ x: match.state.player.x, y: airY * 110, t: 1.0 });
+  if (match.trailPlayer.length > 18) match.trailPlayer.shift();
+
+  const dmgToPl = prevPlHp - match.state.player.hp;
+  const dmgToAi = prevAiHp - match.state.ai.hp;
+  if (dmgToPl > 0) {
+    match.fxPopups.push({ x: match.state.player.x, y: -115, text: `-${dmgToPl} (${moveLabel(aiAction)})`, color: "#a3e635", life: 0.95 });
+  }
+  if (dmgToAi > 0) {
+    match.fxPopups.push({ x: match.state.ai.x, y: -115, text: `-${dmgToAi} (${moveLabel(playerAction)})`, color: "#fb7185", life: 0.95 });
+  }
+
+  if (fm.isTerminal(match.state)) {
+    if (match.state.player.hp <= 0 && match.state.ai.hp > 0) {
+      match.aiWins++;
+      match.bannerText = "AI 读透套路获胜！(保留记忆进入下一局)";
+    } else if (match.state.ai.hp <= 0 && match.state.player.hp > 0) {
+      match.playerWins++;
+      match.bannerText = "玩家获胜！(尝试变换节奏骗过马尔可夫表)";
+    } else {
+      match.bannerText = "双方同归于尽 (DOUBLE KO)";
+    }
+    match.bannerTimer = 1.6;
+    match.lastMarkov = markov.predict(phase);
+    renderInspector(fm.contextOf(match.state));
+    return;
+  }
+
+  // Let both fighters return to neutral between discrete interactive turns so every button press is a fresh simultaneous exchange!
+  const settle = (f) => {
+    f.stun = 0;
+    f.move = "IDLE";
+    f.frame = 0;
+    f.hitUsed = false;
+  };
+  settle(match.state.ai);
+  settle(match.state.player);
+
+  // Recompute AI's next-turn counter plan against the updated state & learned habits!
+  refreshPredictions();
+}
+
+// Keyboard + Motion DFA Input
+const KEY_TO_ACTION = {
+  KeyA: "WALK_F",
+  ArrowLeft: "WALK_F",
+  KeyD: "BACKDASH",
+  ArrowRight: "BACKDASH",
+  KeyS: "BLOCK",
+  ArrowDown: "BLOCK",
+  KeyW: "JUMP_IN",
+  ArrowUp: "JUMP_IN",
+  KeyJ: "LIGHT",
+  KeyK: "HEAVY",
+  KeyU: "THROW",
+  KeyI: "FIREBALL",
+  KeyO: "DP",
+};
+
+let simFrameCounter = 0;
+window.addEventListener("keydown", (e) => {
+  if (e.repeat) return;
+  if (e.code === "KeyR") {
+    resetRound(false);
+    return;
+  }
+  // Support classic fighting-game motion parsing (Down -> Forward -> J = 236P Fireball!)
+  const dirToken = e.code === "KeyS" || e.code === "ArrowDown" ? "2"
+    : e.code === "KeyA" || e.code === "ArrowLeft" ? "6"
+    : e.code === "KeyD" || e.code === "ArrowRight" ? "4"
+    : e.code === "KeyJ" || e.code === "KeyK" ? "P" : null;
+  if (dirToken) {
+    const motion = dfaParser.push(dirToken, simFrameCounter);
+    if (motion === "DP") {
+      match.lastDfaHit = "623P → 升龙拳";
+      match.queuedPlayerAction = "DP";
+      return;
+    }
+    if (motion === "QCF" || motion === "QCF_SHORT") {
+      match.lastDfaHit = "236P → 波动拳";
+      match.queuedPlayerAction = "FIREBALL";
+      return;
+    }
+  }
+
+  const mapped = KEY_TO_ACTION[e.code];
+  if (mapped) {
+    autoHabit = null;
+    updateHabitButtons();
+    match.queuedPlayerAction = mapped;
+  }
+});
+
+for (const btn of document.querySelectorAll(".act-btn")) {
+  btn.addEventListener("click", () => {
+    autoHabit = null;
+    updateHabitButtons();
+    match.queuedPlayerAction = btn.dataset.act;
+  });
+}
+
+function updateHabitButtons() {
+  for (const b of document.querySelectorAll(".preset-btn[data-habit]")) {
+    b.classList.toggle("active", b.dataset.habit === autoHabit);
+  }
+}
+
+for (const b of document.querySelectorAll(".preset-btn[data-habit]")) {
+  b.addEventListener("click", () => {
+    autoHabit = autoHabit === b.dataset.habit ? null : b.dataset.habit;
+    updateHabitButtons();
+  });
+}
+
+document.getElementById("btn-reset").addEventListener("click", () => resetRound(false));
+
+for (const mb of document.querySelectorAll(".mode-btn")) {
+  mb.addEventListener("click", () => {
+    plannerMode = mb.dataset.planner;
+    for (const x of document.querySelectorAll(".mode-btn")) x.classList.toggle("active", x === mb);
+    refreshPredictions();
+  });
+}
+
+function pickHabitBotMove(s) {
+  const dist = Math.abs(s.ai.x - s.player.x);
+  const last = s.playerHistory[s.playerHistory.length - 1] || "IDLE";
+  if (autoHabit === "dp_masher") {
+    if (dist > 130) return "WALK_F";
+    if (last === "LIGHT") return "DP";
+    return "LIGHT";
+  }
+  if (autoHabit === "turtle_throw") {
+    if (dist > 110) return "WALK_F";
+    return last === "BLOCK" ? "THROW" : "BLOCK";
+  }
+  if (autoHabit === "zoner") {
+    if (dist < 130) return "BACKDASH";
+    return "FIREBALL";
+  }
+  return null;
+}
+
+// UI Inspector Renderer
+function renderBars(containerId, items, color) {
+  const el = document.getElementById(containerId);
+  el.innerHTML = items.map(({ label, pct, text }) => `
+    <div class="bar-row">
+      <span>${label}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, Math.min(100, pct)).toFixed(1)}%;background:${color}"></div></div>
+      <span style="text-align:right">${text}</span>
+    </div>
+  `).join("");
+}
+
+function renderInspector(ctxKey) {
+  document.getElementById("perf-tag").textContent = `${match.lastSearchMs.toFixed(2)} ms`;
+  document.getElementById("dfa-last").textContent = match.lastDfaHit;
+
+  const tape = document.getElementById("seq-tape");
+  const hist = match.state.playerHistory;
+  tape.innerHTML = hist.length
+    ? hist.map((a) => `<span class="seq-chip">${MOVE_LABELS[a] || a}</span>`).join("")
+    : `<span style="font-size:11px;color:#64748b">按下方按钮或键盘出招，观察右侧概率表实时跳变…</span>`;
+
+  // 1. Markov bars
+  if (match.lastMarkov) {
+    const mk = match.lastMarkov;
+    document.getElementById("mk-order").textContent = `${mk.matchedOrder} 阶 (样本 ${mk.support})`;
+    document.getElementById("mk-top").textContent = mk.action ? `${MOVE_LABELS[mk.action]} (${Math.round(mk.probability * 100)}%)` : "—";
+    const topMk = Object.entries(mk.distribution)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([k, p]) => ({ label: MOVE_LABELS[k] || k, pct: p * 100, text: `${Math.round(p * 100)}%` }));
+    renderBars("mk-bars", topMk, "#38bdf8");
+  }
+
+  // 2. Online Path Signature + DTW bars
+  if (match.lastGoal && match.lastGoal.topGoal) {
+    const g = match.lastGoal;
+    document.getElementById("dtw-top").textContent = GOAL_LABELS[g.topGoal] || g.topGoal;
+    document.getElementById("dtw-conf").textContent = `${Math.round((g.probability || 0) * 100)}%`;
+    const topGoals = Object.entries(g.probabilities)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, p]) => ({ label: (GOAL_LABELS[k] || k).slice(0, 6), pct: p * 100, text: `${Math.round(p * 100)}%` }));
+    renderBars("dtw-bars", topGoals, "#c084fc");
+  } else {
+    renderBars("dtw-bars", Object.keys(GOAL_LABELS).map((k) => ({ label: GOAL_LABELS[k].slice(0, 6), pct: 25, text: "25%" })), "#c084fc");
+  }
+
+  // 3. N-Gram + MCTS/RHEA bars
+  document.getElementById("ng-ctx").textContent = ctxKey;
+  if (match.lastSearch) {
+    const sr = match.lastSearch;
+    const oppTop = sr.opponentPrediction?.action || null;
+    document.getElementById("mcts-pick").textContent = MOVE_LABELS[sr.action] || sr.action;
+    document.getElementById("mcts-ev").textContent = Number.isFinite(sr.expectedValue) ? sr.expectedValue.toFixed(1) : "0.0";
+    document.getElementById("mcts-reason").textContent = plannerMode === "blind"
+      ? "盲搜模式：假设玩家均匀随机出招"
+      : explainCounter(oppTop, sr.action);
+
+    const maxVis = Math.max(1, ...(sr.ranking || []).map((r) => r.visits));
+    const topRanks = (sr.ranking || []).slice(0, 4).map((r) => {
+      const cleanId = String(r.action).replace(/^\d+:/, "");
+      return {
+        label: MOVE_LABELS[cleanId] || r.action,
+        pct: (r.visits / maxVis) * 100,
+        text: `${r.visits}次`,
+      };
+    });
+    renderBars("mcts-bars", topRanks, "#a3e635");
+  }
+}
+
+// Canvas 2D Arena Renderer
+const canvas = document.getElementById("arena");
+const ctx2d = canvas.getContext("2d");
+
+// Presentation layer (visual only; reads match state, never writes it). Backdrop, floor and vignette are
+// painted once into an offscreen canvas; animation runs on the accumulated frame dt and hit sparks draw
+// from a local seeded RNG (never Math.random), so planner/QA state is untouched.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function glowSprite(rgb) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, `rgba(${rgb},0.9)`); gr.addColorStop(0.3, `rgba(${rgb},0.35)`); gr.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return c;
+}
+const GLOW = { ai: glowSprite("163,230,53"), player: glowSprite("56,189,248"), white: glowSprite("255,250,235") };
+const PROJECTILE_GLOW = { "#a3e635": GLOW.ai, "#38bdf8": GLOW.player };
+// Team palettes; gradients live in fighter-local coordinates (drawn after translate/scale), built once.
+function teamStyle(light, base, dark, deep) {
+  const torso = ctx2d.createLinearGradient(-14, -74, 14, -34);
+  torso.addColorStop(0, light); torso.addColorStop(0.45, base); torso.addColorStop(1, dark);
+  const head = ctx2d.createRadialGradient(6, -88, 1, 3, -84, 11);
+  head.addColorStop(0, light); head.addColorStop(0.55, base); head.addColorStop(1, dark);
+  return { light, base, dark, deep, torso, head };
+}
+const TEAM = {
+  ai: teamStyle("#ecfccb", "#a3e635", "#4d7c0f", "#1f3307"),
+  player: teamStyle("#e0f2fe", "#38bdf8", "#0369a1", "#0b2f4a"),
+  stun: teamStyle("#ffe4e6", "#f43f5e", "#9f1239", "#4c0519"),
+};
+const arenaVis = { t: 0, rand: mulberry32(0xc0de), sparks: [], flash: { ai: 0, player: 0 }, prevHp: { ai: 200, player: 200 }, bg: null };
+
+function buildArenaBackdrop(W, H, floorY, cx) {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  const wall = g.createLinearGradient(0, 0, 0, floorY);
+  wall.addColorStop(0, "#060912"); wall.addColorStop(0.6, "#0e1525"); wall.addColorStop(1, "#18223a");
+  g.fillStyle = wall; g.fillRect(0, 0, W, floorY);
+  for (let x = 16; x < W; x += 64) {
+    g.fillStyle = "rgba(0,0,0,0.28)"; g.fillRect(x, 0, 2, floorY);
+    g.fillStyle = "rgba(130,160,210,0.04)"; g.fillRect(x + 2, 0, 1, floorY);
+  }
+  const wash = (x, rgb) => {
+    const gr = g.createRadialGradient(x, floorY - 30, 0, x, floorY - 30, 340);
+    gr.addColorStop(0, `rgba(${rgb},0.13)`); gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  };
+  wash(cx - 320, "163,230,53");
+  wash(cx + 320, "56,189,248");
+  const band = g.createLinearGradient(cx - 440, 0, cx + 440, 0);
+  band.addColorStop(0, "rgba(163,230,53,0)"); band.addColorStop(0.18, "rgba(163,230,53,0.45)");
+  band.addColorStop(0.5, "rgba(210,220,240,0.18)"); band.addColorStop(0.82, "rgba(56,189,248,0.45)"); band.addColorStop(1, "rgba(56,189,248,0)");
+  g.fillStyle = band; g.fillRect(0, floorY - 168, W, 2); g.fillRect(0, floorY - 60, W, 1);
+  g.globalCompositeOperation = "lighter";
+  const cone = g.createLinearGradient(0, 0, 0, floorY);
+  cone.addColorStop(0, "rgba(190,210,255,0.08)"); cone.addColorStop(1, "rgba(190,210,255,0.025)");
+  g.fillStyle = cone;
+  g.beginPath(); g.moveTo(cx - 70, 0); g.lineTo(cx + 70, 0); g.lineTo(cx + 340, floorY); g.lineTo(cx - 340, floorY); g.closePath(); g.fill();
+  g.globalCompositeOperation = "source-over";
+  const fl = g.createLinearGradient(0, floorY, 0, H);
+  fl.addColorStop(0, "#1c2538"); fl.addColorStop(1, "#05070c");
+  g.fillStyle = fl; g.fillRect(0, floorY, W, H - floorY);
+  g.save();
+  g.beginPath(); g.rect(0, floorY, W, H - floorY); g.clip();
+  const vpY = floorY - 320, k = (floorY - vpY) / (H - vpY);
+  g.strokeStyle = "rgba(140,170,220,0.12)"; g.lineWidth = 1;
+  for (let i = -16; i <= 16; i++) {
+    const xb = cx + i * 84;
+    g.beginPath(); g.moveTo(cx + (xb - cx) * k, floorY); g.lineTo(xb, H); g.stroke();
+  }
+  for (let j = 1; j <= 6; j++) {
+    const y = floorY + (H - floorY) * Math.pow(j / 6, 1.7);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
+  }
+  g.translate(cx, floorY + 18); g.scale(1, 0.16);
+  const pool = g.createRadialGradient(0, 0, 0, 0, 0, 380);
+  pool.addColorStop(0, "rgba(190,210,255,0.16)"); pool.addColorStop(1, "rgba(190,210,255,0)");
+  g.fillStyle = pool; g.beginPath(); g.arc(0, 0, 380, 0, Math.PI * 2); g.fill();
+  g.restore();
+  g.fillStyle = "rgba(210,225,255,0.22)"; g.fillRect(0, floorY, W, 1);
+  const v = g.createRadialGradient(cx, H * 0.55, H * 0.3, cx, H * 0.55, W * 0.62);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,0.62)");
+  g.fillStyle = v; g.fillRect(0, 0, W, H);
+  return c;
+}
+
+function updateArenaFx(dt, cx, floorY) {
+  arenaVis.t += dt;
+  const s = match.state, rnd = arenaVis.rand;
+  for (const key of ["ai", "player"]) {
+    const f = s[key];
+    if (f.hp < arenaVis.prevHp[key]) {
+      arenaVis.flash[key] = 1;
+      const away = key === "ai" ? -1 : 1;
+      const color = key === "ai" ? "#7dd3fc" : "#d9f99d";
+      for (let i = 0; i < 16; i++) {
+        const a = (rnd() - 0.5) * 1.8, sp = 180 + rnd() * 380;
+        if (arenaVis.sparks.length < 160) arenaVis.sparks.push({
+          x: cx + f.x, y: floorY - 58, vx: Math.cos(a) * sp * away, vy: Math.sin(a) * sp - 120,
+          life: 0.2 + rnd() * 0.25, max: 0.45, w: 1.2 + rnd() * 1.6, c: i % 3 ? color : "#ffffff",
+        });
+      }
+    }
+    arenaVis.prevHp[key] = f.hp;
+    arenaVis.flash[key] = Math.max(0, arenaVis.flash[key] - dt * 5);
+  }
+  const sp = arenaVis.sparks;
+  for (let i = sp.length - 1; i >= 0; i--) {
+    const p = sp[i];
+    if ((p.life -= dt) <= 0) { sp[i] = sp[sp.length - 1]; sp.pop(); continue; }
+    p.vy += 1300 * dt; p.vx *= Math.exp(-dt * 3);
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.y > floorY) { p.y = floorY; p.vy *= -0.35; }
+  }
+}
+
+function drawSparks() {
+  ctx2d.globalCompositeOperation = "lighter";
+  for (const p of arenaVis.sparks) {
+    ctx2d.globalAlpha = Math.min(1, p.life / 0.25);
+    ctx2d.strokeStyle = p.c; ctx2d.lineWidth = p.w;
+    ctx2d.beginPath(); ctx2d.moveTo(p.x, p.y); ctx2d.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025); ctx2d.stroke();
+  }
+  ctx2d.globalAlpha = 1; ctx2d.globalCompositeOperation = "source-over";
+}
+
+function drawLimb(sx, sy, hx, hy) {
+  ctx2d.beginPath(); ctx2d.moveTo(sx, sy); ctx2d.lineTo((sx + hx) / 2 - 4, (sy + hy) / 2 + 8); ctx2d.lineTo(hx, hy); ctx2d.stroke();
+  ctx2d.fillStyle = ctx2d.strokeStyle;
+  ctx2d.beginPath(); ctx2d.arc(hx, hy, 5.5, 0, Math.PI * 2); ctx2d.fill();
+}
+
+// Shaded fighter silhouette in team colours; pose follows the current move (visual only).
+function drawFigure(x, y, f, isAi) {
+  const team = f.stun > 0 ? TEAM.stun : isAi ? TEAM.ai : TEAM.player;
+  const mv = f.stun > 0 ? "STUN" : f.move;
+  const b = Math.sin((arenaVis.t + (isAi ? 0 : 1.7)) * 3.2) * 1.2;
+  let lean = 0, lead = [24, -78], rear = [16, -70], legs = [-14, 12], tuck = false;
+  switch (mv) {
+    case "LIGHT": lead = [46, -72]; break;
+    case "HEAVY": lead = [54, -66]; rear = [6, -58]; lean = 0.14; break;
+    case "THROW": lead = [40, -60]; rear = [36, -54]; lean = 0.1; break;
+    case "FIREBALL": lead = [42, -66]; rear = [40, -60]; lean = 0.06; break;
+    case "DP": lead = [18, -126]; rear = [4, -58]; lean = -0.05; break;
+    case "BLOCK": lead = [18, -86]; rear = [16, -74]; lean = -0.06; break;
+    case "BACKDASH": lead = [10, -60]; rear = [-4, -60]; lean = -0.2; break;
+    case "WALK_F": lean = 0.08; legs = [-8, 18]; break;
+    case "JUMP_IN": lead = [36, -52]; rear = [14, -60]; lean = 0.18; tuck = true; break;
+    case "STUN": lead = [-8, -56]; rear = [-14, -60]; lean = -0.22; break;
+  }
+  ctx2d.save();
+  ctx2d.translate(x, y); ctx2d.scale(isAi ? 1 : -1, 1); ctx2d.rotate(lean);
+  ctx2d.lineCap = "round"; ctx2d.lineJoin = "round";
+  ctx2d.lineWidth = 11; ctx2d.strokeStyle = team.dark;
+  ctx2d.beginPath();
+  if (tuck) { ctx2d.moveTo(-6, -38); ctx2d.lineTo(8, -24); ctx2d.lineTo(-4, -10); ctx2d.moveTo(6, -38); ctx2d.lineTo(20, -28); ctx2d.lineTo(10, -14); }
+  else { ctx2d.moveTo(-6, -38); ctx2d.lineTo(legs[0], -3); ctx2d.moveTo(6, -38); ctx2d.lineTo(legs[1], -3); }
+  ctx2d.stroke();
+  ctx2d.lineWidth = 8; ctx2d.strokeStyle = team.deep;
+  drawLimb(-4, -68 + b, rear[0], rear[1]);
+  ctx2d.fillStyle = team.torso;
+  ctx2d.beginPath(); ctx2d.roundRect(-14, -74 + b, 28, 40, 9); ctx2d.fill();
+  ctx2d.fillStyle = team.deep; ctx2d.fillRect(-14, -40, 28, 5);
+  ctx2d.fillStyle = team.head;
+  ctx2d.beginPath(); ctx2d.arc(3, -84 + b, 10, 0, Math.PI * 2); ctx2d.fill();
+  ctx2d.strokeStyle = team.light; ctx2d.lineWidth = 2;
+  ctx2d.beginPath(); ctx2d.moveTo(-6, -88 + b); ctx2d.lineTo(12, -88 + b);
+  ctx2d.moveTo(-6, -88 + b); ctx2d.lineTo(-17, -84 + b + Math.sin(arenaVis.t * 9) * 2); ctx2d.stroke();
+  ctx2d.lineWidth = 9; ctx2d.strokeStyle = team.base;
+  drawLimb(8, -68 + b, lead[0], lead[1]);
+  ctx2d.strokeStyle = "rgba(240,248,255,0.6)"; ctx2d.lineWidth = 1.5;
+  ctx2d.beginPath(); ctx2d.arc(3, -84 + b, 10, Math.PI * 1.05, Math.PI * 1.75); ctx2d.stroke();
+  ctx2d.beginPath(); ctx2d.moveTo(-14, -46 + b); ctx2d.lineTo(-14, -66 + b); ctx2d.quadraticCurveTo(-14, -74 + b, -6, -74 + b); ctx2d.stroke();
+  const fl = arenaVis.flash[isAi ? "ai" : "player"];
+  if (fl > 0) {
+    ctx2d.globalCompositeOperation = "lighter";
+    ctx2d.fillStyle = `rgba(255,255,255,${fl * 0.8})`;
+    ctx2d.beginPath(); ctx2d.roundRect(-14, -74 + b, 28, 40, 9); ctx2d.moveTo(13, -84 + b); ctx2d.arc(3, -84 + b, 10, 0, Math.PI * 2); ctx2d.fill();
+    ctx2d.globalCompositeOperation = "source-over";
+  }
+  ctx2d.restore();
+}
+
+function drawFighter(cx, floorY, f, isAi, label) {
+  const x = cx + f.x;
+  const moveSpec = DEFAULT_FIGHTING_MOVES[f.move] || DEFAULT_FIGHTING_MOVES.IDLE;
+  const airOffset = moveSpec.airborne ? -68 : f.move === "DP" ? -42 : 0;
+  const y = floorY + airOffset;
+
+  // Contact shadow + team-coloured floor bounce light
+  const lift = Math.min(1, -airOffset / 90);
+  ctx2d.fillStyle = `rgba(0,0,0,${0.5 - lift * 0.25})`;
+  ctx2d.beginPath();
+  ctx2d.ellipse(x, floorY + 4, 28 * (1 - lift * 0.35), 7 * (1 - lift * 0.35), 0, 0, Math.PI * 2);
+  ctx2d.fill();
+  ctx2d.globalCompositeOperation = "lighter";
+  ctx2d.globalAlpha = 0.45;
+  ctx2d.drawImage(isAi ? GLOW.ai : GLOW.player, x - 60, floorY - 6, 120, 24);
+  ctx2d.globalAlpha = 1;
+  ctx2d.globalCompositeOperation = "source-over";
+
+  // Invulnerability aura (DP / Backdash)
+  if (f.stun <= 0 && f.frame < (moveSpec.invulnEnd || 0)) {
+    ctx2d.strokeStyle = "#fde047";
+    ctx2d.lineWidth = 3;
+    ctx2d.beginPath();
+    ctx2d.arc(x, y - 46, 44, 0, Math.PI * 2);
+    ctx2d.stroke();
+  }
+
+  // Guard shield
+  if (moveSpec.guard && f.stun <= 0) {
+    ctx2d.strokeStyle = "#60a5fa";
+    ctx2d.lineWidth = 4;
+    ctx2d.beginPath();
+    const shieldSide = isAi ? 26 : -26;
+    ctx2d.arc(x + shieldSide, y - 46, 34, -0.9, 0.9, !isAi);
+    ctx2d.stroke();
+  }
+
+  // Body
+  drawFigure(x, y, f, isAi);
+
+  // Attack active hitbox visualization
+  if (moveSpec.damage > 0 && f.stun <= 0 && !moveSpec.projectile) {
+    const dir = isAi ? 1 : -1;
+    const reach = Math.min(155, moveSpec.range);
+    ctx2d.fillStyle = isAi ? "rgba(163, 230, 53, 0.24)" : "rgba(56, 189, 248, 0.24)";
+    ctx2d.strokeStyle = isAi ? "#bef264" : "#7dd3fc";
+    ctx2d.lineWidth = 1.5;
+    const hx = dir > 0 ? x + 16 : x - 16 - reach;
+    ctx2d.fillRect(hx, y - 74, reach, 44);
+    ctx2d.strokeRect(hx, y - 74, reach, 44);
+  }
+
+  // State tag above head
+  ctx2d.font = "600 12px ui-monospace, SFMono-Regular, monospace";
+  ctx2d.textAlign = "center";
+  ctx2d.fillStyle = "#f8fafc";
+  const statusStr = f.stun > 0 ? __LAB_I18N__.text(`硬直(${f.stun}f)`) : moveLabel(f.move);
+  ctx2d.fillText(`${label} · ${statusStr}`, x, y - 100);
+}
+
+function drawArena(dt) {
+  const W = canvas.width;
+  const H = canvas.height;
+  const cx = W * 0.5;
+  const floorY = H - 105;
+
+  ctx2d.clearRect(0, 0, W, H);
+  if (!arenaVis.bg) arenaVis.bg = buildArenaBackdrop(W, H, floorY, cx);
+  ctx2d.drawImage(arenaVis.bg, 0, 0);
+  updateArenaFx(dt, cx, floorY);
+
+  // Subtle distance zone grid (close < 95, mid < 200, far >= 200)
+  const s = match.state;
+  const midPoint = cx + 0.5 * (s.ai.x + s.player.x);
+  ctx2d.strokeStyle = "rgba(255,255,255,0.06)";
+  ctx2d.lineWidth = 1;
+  for (let gx = 80; gx < W; gx += 80) {
+    ctx2d.beginPath();
+    ctx2d.moveTo(gx, 70);
+    ctx2d.lineTo(gx, floorY);
+    ctx2d.stroke();
+  }
+
+  // Floor line
+  ctx2d.strokeStyle = "rgba(148, 163, 184, 0.35)";
+  ctx2d.lineWidth = 2;
+  ctx2d.beginPath();
+  ctx2d.moveTo(cx - 410, floorY);
+  ctx2d.lineTo(cx + 410, floorY);
+  ctx2d.stroke();
+
+  // Distance bracket indicator
+  const dist = Math.round(Math.abs(s.ai.x - s.player.x));
+  ctx2d.fillStyle = "rgba(148, 163, 184, 0.7)";
+  ctx2d.font = "11px ui-monospace, monospace";
+  ctx2d.textAlign = "center";
+  ctx2d.fillText(`${__LAB_I18N__.t("间距", "Spacing")}: ${dist}px (${fm.contextOf(s)})`, midPoint, floorY + 28);
+
+  // Top HP Bars + Scoreboard
+  const barW = 360;
+  const barH = 18;
+  // AI HP (Left)
+  ctx2d.fillStyle = "rgba(255,255,255,0.1)";
+  ctx2d.fillRect(48, 26, barW, barH);
+  ctx2d.fillStyle = "#84cc16";
+  ctx2d.fillRect(48, 26, barW * (s.ai.hp / s.ai.maxHp), barH);
+  ctx2d.fillStyle = "#e2e8f0";
+  ctx2d.textAlign = "left";
+  ctx2d.font = "700 12px sans-serif";
+  ctx2d.fillText(`${__LAB_I18N__.t("纯算法 AI", "Pure AI")} (${plannerMode.toUpperCase()})  HP ${s.ai.hp}/${s.ai.maxHp}`, 48, 20);
+
+  // Player HP (Right)
+  ctx2d.fillStyle = "rgba(255,255,255,0.1)";
+  ctx2d.fillRect(W - 48 - barW, 26, barW, barH);
+  const plRatio = s.player.hp / s.player.maxHp;
+  ctx2d.fillStyle = "#38bdf8";
+  ctx2d.fillRect(W - 48 - barW * plRatio, 26, barW * plRatio, barH);
+  ctx2d.fillStyle = "#e2e8f0";
+  ctx2d.textAlign = "right";
+  ctx2d.fillText(`${__LAB_I18N__.t("玩家", "Player")}${autoHabit ? __LAB_I18N__.t(" (套路托管中)", " (habit autopilot)") : ""}  HP ${s.player.hp}/${s.player.maxHp}`, W - 48, 20);
+
+  // Round score center
+  ctx2d.textAlign = "center";
+  ctx2d.font = "800 18px ui-monospace, monospace";
+  ctx2d.fillStyle = "#f8fafc";
+  ctx2d.fillText(`${match.aiWins} : ${match.playerWins}`, cx, 41);
+
+  // Draw Path-Signature trajectory ribbon for player
+  if (match.trailPlayer.length > 1) {
+    ctx2d.strokeStyle = "rgba(192, 132, 252, 0.55)";
+    ctx2d.lineWidth = 2.5;
+    ctx2d.beginPath();
+    for (let i = 0; i < match.trailPlayer.length; i++) {
+      const pt = match.trailPlayer[i];
+      const px = cx + pt.x;
+      const py = floorY - 44 - pt.y;
+      if (i === 0) ctx2d.moveTo(px, py);
+      else ctx2d.lineTo(px, py);
+    }
+    ctx2d.stroke();
+  }
+
+  // Fighters
+  drawFighter(cx, floorY, s.ai, true, "AI");
+  drawFighter(cx, floorY, s.player, false, __LAB_I18N__.t("玩家", "Player"));
+
+  // Projectiles
+  for (let i = match.projectiles.length - 1; i >= 0; i--) {
+    const p = match.projectiles[i];
+    p.x += p.vx * dt;
+    p.ttl -= dt;
+    const glow = PROJECTILE_GLOW[p.color];
+    if (glow) {
+      ctx2d.globalCompositeOperation = "lighter";
+      ctx2d.drawImage(glow, cx + p.x - 36, floorY - 52 - 36, 72, 72);
+      ctx2d.globalCompositeOperation = "source-over";
+    }
+    ctx2d.fillStyle = p.color;
+    ctx2d.beginPath();
+    ctx2d.arc(cx + p.x, floorY - 52, 13, 0, Math.PI * 2);
+    ctx2d.fill();
+    ctx2d.fillStyle = "rgba(255,255,255,0.85)";
+    ctx2d.beginPath();
+    ctx2d.arc(cx + p.x - p.vx * 0.004, floorY - 52, 6, 0, Math.PI * 2);
+    ctx2d.fill();
+    if (p.ttl <= 0) match.projectiles.splice(i, 1);
+  }
+  drawSparks();
+
+  // Damage popups
+  for (let i = match.fxPopups.length - 1; i >= 0; i--) {
+    const pop = match.fxPopups[i];
+    pop.y -= 32 * dt;
+    pop.life -= dt;
+    ctx2d.globalAlpha = Math.max(0, Math.min(1, pop.life));
+    ctx2d.font = "700 14px ui-monospace, monospace";
+    ctx2d.fillStyle = pop.color;
+    ctx2d.textAlign = "center";
+    ctx2d.fillText(pop.text, cx + pop.x, floorY + pop.y);
+    ctx2d.globalAlpha = 1;
+    if (pop.life <= 0) match.fxPopups.splice(i, 1);
+  }
+
+  // AI Live Thought Callout at top center
+  if (match.lastSearch && plannerMode !== "blind") {
+    const oppAct = match.lastSearch.opponentPrediction?.action;
+    const oppPct = Math.round((match.lastSearch.opponentPrediction?.probability || 0) * 100);
+    ctx2d.fillStyle = "rgba(15, 23, 42, 0.85)";
+    ctx2d.strokeStyle = "rgba(163, 230, 53, 0.45)";
+    ctx2d.lineWidth = 1;
+    ctx2d.beginPath();
+    ctx2d.roundRect(cx - 235, 58, 470, 32, 7);
+    ctx2d.fill();
+    ctx2d.stroke();
+    ctx2d.font = "600 12px sans-serif";
+    ctx2d.fillStyle = "#d9f99d";
+    ctx2d.textAlign = "center";
+    const msg = oppAct
+      ? __LAB_I18N__.t(
+          `N-Gram 预判你下一招: ${MOVE_LABELS[oppAct]} (${oppPct}%)  ➔  MCTS 选解: ${MOVE_LABELS[match.lastSearch.action]}`,
+          `N-Gram expects ${moveLabel(oppAct)} (${oppPct}%)  ➔  MCTS picks ${moveLabel(match.lastSearch.action)}`
+        )
+      : __LAB_I18N__.t("正在记录你的按键转移矩阵…", "Recording your input transition matrix…");
+    ctx2d.fillText(msg, cx, 79);
+  }
+
+  if (match.bannerTimer > 0) {
+    ctx2d.fillStyle = "rgba(9, 11, 16, 0.82)";
+    ctx2d.fillRect(cx - 250, H * 0.42 - 26, 500, 52);
+    ctx2d.strokeStyle = "#a3e635";
+    ctx2d.strokeRect(cx - 250, H * 0.42 - 26, 500, 52);
+    ctx2d.fillStyle = "#ffffff";
+    ctx2d.font = "700 16px sans-serif";
+    ctx2d.textAlign = "center";
+    ctx2d.fillText(__LAB_I18N__.text(match.bannerText), cx, H * 0.42 + 6);
+  }
+}
+
+// Expose deterministic QA hook (`window.__3A_DEBUG__`) consistent with other 3a.js examples
+window.__3A_DEBUG__ = {
+  getSnapshot: () => ({
+    frame: match.state.frame,
+    aiHp: match.state.ai.hp,
+    playerHp: match.state.player.hp,
+    plannerMode,
+    markovTop: match.lastMarkov?.action,
+    goalTop: match.lastGoal?.topGoal,
+    mctsPick: match.lastSearch?.action,
+  }),
+  injectMove: (act) => commitDecisionStep(act),
+  reset: (clearModels = false) => resetRound(clearModels),
+};
+
+resetRound(true);
+
+let lastTs = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+  lastTs = now;
+  simFrameCounter++;
+
+  if (match.bannerTimer > 0) {
+    match.bannerTimer -= dt;
+    if (match.bannerTimer <= 0 && fm.isTerminal(match.state)) {
+      resetRound(false);
+    }
+  } else if (match.queuedPlayerAction) {
+    const act = match.queuedPlayerAction;
+    match.queuedPlayerAction = null;
+    commitDecisionStep(act);
+  } else if (autoHabit) {
+    autoCooldown -= dt;
+    if (autoCooldown <= 0) {
+      autoCooldown = 0.42;
+      const botMove = pickHabitBotMove(match.state);
+      if (botMove) commitDecisionStep(botMove);
+    }
+  }
+
+  drawArena(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Stylize Lab — Ink Outline · Kuwahara · Tilt-Shift · Pixel Art · NaN Guard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top p { white-space: pre-wrap; }
+  .stats { white-space: pre; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>Stylize Lab · 墨线描边 · 各向异性 Kuwahara · 移轴景深 · 像素画调色板 · NaN 防护</h1>
+  <p id="hud-stats">…</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Passes (插入 PostProcessStack 的位置见下方)</div>
+  <div class="mini-row three">
+    <button class="mini-btn" id="btn-ink" type="button">墨线 Ink</button>
+    <button class="mini-btn" id="btn-kuwahara" type="button">Kuwahara</button>
+    <button class="mini-btn" id="btn-tilt" type="button">移轴 Tilt</button>
+  </div>
+  <div class="mini-row three" style="margin-top:6px">
+    <button class="mini-btn" id="btn-pixel" type="button">像素 Pixel</button>
+    <button class="mini-btn" id="btn-guard" type="button">NaN Guard</button>
+    <button class="mini-btn" id="btn-poison" type="button">注入 NaN</button>
+  </div>
+
+  <div class="sec-title">Ink · 墨线与排线</div>
+  <div class="row">
+    <div class="row-head"><span>排线强度 hatch</span><span id="v-hatch">0.6</span></div>
+    <input id="s-hatch" type="range" min="0" max="1" step="0.05" value="0.6">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>线条抖动 wobble (px)</span><span id="v-wob">0.75</span></div>
+    <input id="s-wob" type="range" min="0" max="2" step="0.05" value="0.75">
+  </div>
+
+  <div class="sec-title">Kuwahara · 油画</div>
+  <div class="row">
+    <div class="row-head"><span>半径 radius (px)</span><span id="v-rad">4</span></div>
+    <input id="s-rad" type="range" min="2" max="8" step="1" value="4">
+  </div>
+
+  <div class="sec-title">Tilt-shift · 景深带</div>
+  <div class="row">
+    <div class="row-head"><span>对焦距离 (m, 0 = 跟随目标)</span><span id="v-focus">auto</span></div>
+    <input id="s-focus" type="range" min="0" max="40" step="0.5" value="0">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>最大模糊半径 (px)</span><span id="v-maxr">9</span></div>
+    <input id="s-maxr" type="range" min="2" max="13" step="0.5" value="9">
+  </div>
+
+  <div class="sec-title">Pixel art · 调色板</div>
+  <div class="row">
+    <div class="row-head"><span>像素块 pixelSize</span><span id="v-px">4</span></div>
+    <input id="s-px" type="range" min="2" max="10" step="1" value="4">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Bayer 抖动幅度</span><span id="v-dith">0.06</span></div>
+    <input id="s-dith" type="range" min="0" max="0.3" step="0.01" value="0.06">
+  </div>
+
+  <div class="sec-title">Live numbers</div>
+  <div class="stats" id="stats">…</div>
+</div>
+
+<div class="hint"><b>拖拽</b> 环绕观察 · <b>滚轮</b> 缩放（看排线 LOD 保持屏幕间距）· <b>1–5</b> 切换各 pass · <b>N</b> 注入 NaN</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { NormalDepthPass, NanGuardPass, InkOutlinePass, KuwaharaPass, TiltShiftPass, PixelArtPass, createSeededRng } from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize, enableShadows } from "./shared/look.js";
+
+const params = new URLSearchParams(location.search);
+const QA = params.get("qa") === "1";
+
+const renderer = createRenderer({ preset: "studio", exposure: 1.05 });
+const scene = new THREE.Scene();
+applySky(renderer, scene, "studio", { fog: { near: 30, far: 90 } });
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 300);
+camera.position.set(11, 9, 14);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1, 0);
+controls.enableDamping = true;
+addLights(scene, { preset: "studio", shadowExtent: 14, target: [0, 1, 0] });
+addGround(scene, { preset: "studio", radius: 60 });
+
+// ---------------------------------------------------------------- procedural diorama (deterministic)
+const rng = createSeededRng(2026);
+const village = new THREE.Group();
+scene.add(village);
+const wallMat = (h) => new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(h, 0.35, 0.68), roughness: 0.85 });
+const roofMat = new THREE.MeshStandardMaterial({ color: 0xa4483a, roughness: 0.7, flatShading: true });
+const roofGeo = new THREE.CylinderGeometry(0, 1, 1, 4, 1).rotateY(Math.PI / 4);
+for (let i = 0; i < 9; i++) {
+  const a = (i / 9) * Math.PI * 2 + rng() * 0.3, r = 5 + rng() * 3;
+  const w = 1.4 + rng(), d = 1.4 + rng(), h = 1.2 + rng() * 1.6;
+  const house = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat(0.05 + rng() * 0.12));
+  body.position.y = h / 2;
+  const roof = new THREE.Mesh(roofGeo, roofMat);
+  roof.scale.set(w * 0.8, 0.9 + rng() * 0.5, d * 0.8);
+  roof.position.y = h + roof.scale.y / 2;
+  house.add(body, roof);
+  house.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+  house.rotation.y = -a + rng() * 0.4;
+  village.add(house);
+}
+const trunkGeo = new THREE.CylinderGeometry(0.12, 0.16, 0.8, 8), crownGeo = new THREE.ConeGeometry(0.7, 1.8, 10);
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a32 }), crownMat = new THREE.MeshStandardMaterial({ color: 0x3f7a45, roughness: 0.9 });
+for (let i = 0; i < 26; i++) {
+  const a = rng() * Math.PI * 2, r = 9 + rng() * 9;
+  const tree = new THREE.Group();
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat); trunk.position.y = 0.4;
+  const crown = new THREE.Mesh(crownGeo, crownMat); crown.position.y = 1.6;
+  tree.add(trunk, crown);
+  tree.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+  tree.scale.setScalar(0.8 + rng() * 0.7);
+  village.add(tree);
+}
+const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.9, 0.3, 160, 20), new THREE.MeshStandardMaterial({ color: 0xd9b45a, metalness: 0.6, roughness: 0.3 }));
+knot.position.set(0, 1.8, 0);
+village.add(knot);
+const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.35, 24, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 5, 2) }));
+lamp.position.set(2.2, 0.6, 1.6);
+village.add(lamp);
+// NaN emitter: a sphere whose shader divides by a runtime zero when NaN injection is on.
+const poisonUniforms = { uPoison: { value: 0 }, uZero: { value: 0 } };
+const poison = new THREE.Mesh(new THREE.SphereGeometry(0.45, 24, 12), new THREE.ShaderMaterial({
+  uniforms: poisonUniforms,
+  vertexShader: "void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+  fragmentShader: "uniform float uPoison; uniform float uZero; void main() { vec3 c = vec3(0.3, 0.6, 1.2); if (uPoison > 0.5) c = vec3(uZero / uZero); gl_FragColor = vec4(c, 1.0); }",
+}));
+poison.position.set(-2.4, 0.7, 2.0);
+village.add(poison);
+enableShadows(village);
+
+// ---------------------------------------------------------------- post stack + stylize passes
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.35, radius: 0.5, threshold: 1.2 }, vignette: 0.25 });
+const prepass = new NormalDepthPass(scene, camera);
+const passes = {
+  guard: new NanGuardPass(),
+  kuwahara: new KuwaharaPass({ radius: 4 }),
+  ink: new InkOutlinePass({ prepass, camera, hatch: 0.6 }),
+  tilt: new TiltShiftPass({ prepass, focus: 16, focusRange: 2, blurRange: 14, maxRadius: 9 }),
+  pixel: new PixelArtPass({ pixelSize: 4, dither: 0.06 }),
+};
+post.insertPass(prepass, { after: "scene" });
+post.insertPass(passes.guard, { before: "bloom" });       // linear HDR, before the bloom mip chain spreads NaN
+post.insertPass(passes.kuwahara, { before: "bloom" });    // painterly smoothing first...
+post.insertPass(passes.ink, { before: "bloom" });         // ...then crisp ink on top
+post.insertPass(passes.tilt, { before: "vignette" });     // defocus after bloom so glows blur too
+post.insertPass(passes.pixel, { after: "output" });       // palette snap on display-referred colour
+
+const state = { ink: true, kuwahara: false, tilt: true, pixel: false, guard: true, poison: false, focus: 0 };
+const ui = (id) => document.getElementById(id);
+const applyState = () => {
+  for (const k of ["ink", "kuwahara", "tilt", "pixel", "guard"]) {
+    passes[k].enabled = state[k];
+    ui(`btn-${k}`).classList.toggle("active", state[k]);
+  }
+  prepass.enabled = state.ink || state.tilt;
+  poisonUniforms.uPoison.value = state.poison ? 1 : 0;
+  ui("btn-poison").classList.toggle("active", state.poison);
+};
+const toggle = (k) => { state[k] = !state[k]; applyState(); };
+for (const k of ["ink", "kuwahara", "tilt", "pixel", "guard", "poison"]) ui(`btn-${k}`).onclick = () => toggle(k);
+addEventListener("keydown", (e) => {
+  const map = { 1: "ink", 2: "kuwahara", 3: "tilt", 4: "pixel", 5: "guard", n: "poison", N: "poison" };
+  if (map[e.key]) toggle(map[e.key]);
+});
+const bindRange = (id, label, fmt, fn) => { const el = ui(id); const upd = () => { ui(label).textContent = fmt(+el.value); fn(+el.value); }; el.oninput = upd; upd(); };
+bindRange("s-hatch", "v-hatch", (v) => v.toFixed(2), (v) => { passes.ink.hatch = v; });
+bindRange("s-wob", "v-wob", (v) => v.toFixed(2), (v) => { passes.ink.wobble = v; });
+bindRange("s-rad", "v-rad", (v) => v.toFixed(0), (v) => { passes.kuwahara.radius = v; });
+bindRange("s-focus", "v-focus", (v) => (v === 0 ? "auto" : v.toFixed(1)), (v) => { state.focus = v; });
+bindRange("s-maxr", "v-maxr", (v) => v.toFixed(1), (v) => { passes.tilt.maxRadius = v; });
+bindRange("s-px", "v-px", (v) => v.toFixed(0), (v) => { passes.pixel.pixelSize = v; });
+bindRange("s-dith", "v-dith", (v) => v.toFixed(2), (v) => { passes.pixel.dither = v; });
+applyState();
+
+// ---------------------------------------------------------------- frame loop
+const gl = renderer.getContext();
+const timerExt = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+let pendingQuery = null, gpuMs = 0;
+const frameTimes = [];
+let lastT = performance.now(), frames = 0, t = QA ? 1.5 : 0;
+const stats = ui("stats"), hud = ui("hud-stats");
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = THREE.MathUtils.clamp((now - lastT) / 1000, 0, 0.1);
+  lastT = now;
+  if (!QA) t += dt;
+  knot.rotation.y = t * 0.4;
+  controls.update();
+  passes.tilt.focus = state.focus > 0 ? state.focus : camera.position.distanceTo(controls.target);
+  let query = null;
+  if (timerExt && !pendingQuery) { query = pendingQuery = gl.createQuery(); gl.beginQuery(timerExt.TIME_ELAPSED_EXT, query); }
+  const t0 = performance.now();
+  post.render();
+  const cpuMs = performance.now() - t0;
+  if (query) {
+    gl.endQuery(timerExt.TIME_ELAPSED_EXT);
+    const poll = () => {
+      if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) { gpuMs = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6; gl.deleteQuery(query); pendingQuery = null; }
+      else setTimeout(poll, 4);
+    };
+    setTimeout(poll, 4);
+  }
+  frameTimes.push(dt * 1000); if (frameTimes.length > 60) frameTimes.shift();
+  if (++frames % 10 === 0) {
+    const avg = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
+    const order = post.composer.passes.filter((p) => p.enabled).map((p) => p.constructor.name.replace(/Pass$/, "")).join(" → ");
+    stats.textContent =
+      `frame ${avg.toFixed(1)} ms (${(1000 / avg).toFixed(0)} fps)  gpu ${timerExt ? gpuMs.toFixed(2) + " ms" : "n/a"}  submit ${cpuMs.toFixed(2)} ms\n` +
+      `focus ${passes.tilt.focus.toFixed(1)} m  maxR ${passes.tilt.maxRadius} px  kuwahara r ${passes.kuwahara.radius}\n` +
+      `pixel ${passes.pixel.pixelSize}px · ${passes.pixel.palette.length} colours  dither ${passes.pixel.dither}\n` +
+      order;
+    hud.textContent = `墨线: 1/z 二阶差分 + 法线折角, 笔触噪声锚在世界空间 · 排线按明度阈值 + log2 LOD · 注入 NaN 时关掉 Guard 可见 bloom 黑斑扩散`;
+  }
+}
+requestAnimationFrame(animate);
+
+autoResize(renderer, camera, post);
+
+window.__EXAMPLE__ = { THREE, renderer, scene, camera, controls, post, prepass, passes, state };
+</script>
+</body>
+</html>

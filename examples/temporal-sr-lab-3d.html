@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3a.js Temporal SR Lab — Mob-SS edge-aware supersampling + frame interpolation (TOG 2025)</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  #app canvas { image-rendering: pixelated; }
+  .hud-top { max-width: calc(100% - 330px); }
+  .panel { width: 290px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+  .grid.three { grid-template-columns: 1fr 1fr 1fr; }
+  @media (max-width: 680px), (max-height: 440px) {
+    .sec-title { display: none; }
+    .panel { padding: 5px 6px; }
+    .grid { margin-bottom: 4px; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js",
+    "3a/t1": "../build/3a.t1.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>Temporal Super-Resolution Lab · Mob-SS (Yang et al., TOG 2025)</h1>
+  <p>edge-aware LUT super-resolution · temporal sample accumulation · flow + MV frame interpolation · VelocityBuffer</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Reconstruction</div>
+  <div class="grid three" id="modes">
+    <button class="mini-btn" data-mode="native" type="button">Native</button>
+    <button class="mini-btn" data-mode="bilinear" type="button">Bilinear</button>
+    <button class="mini-btn" data-mode="taa" type="button">TAA-up</button>
+    <button class="mini-btn" data-mode="isr" type="button">T1 ISR</button>
+    <button class="mini-btn active" data-mode="t1" type="button">T1 SR</button>
+    <button class="mini-btn" data-mode="mv" type="button">Motion</button>
+  </div>
+  <div class="sec-title">Render pixels</div>
+  <div class="grid three" id="scales">
+    <button class="mini-btn active" data-scale="0.5" type="button">1/4</button>
+    <button class="mini-btn" data-scale="0.7071" type="button">1/2</button>
+    <button class="mini-btn" data-scale="0.3536" type="button">1/8</button>
+  </div>
+  <div class="sec-title">Options</div>
+  <div class="grid">
+    <button class="mini-btn" id="btn-fg" type="button">Interpolation: off</button>
+    <button class="mini-btn" id="btn-err" type="button">Error ×4: off</button>
+    <button class="mini-btn active" id="btn-auto" type="button">Auto camera: on</button>
+    <button class="mini-btn active" id="btn-anim" type="button">Animate: on</button>
+  </div>
+  <div class="stats" id="stats">…</div>
+</div>
+
+<div class="hint"><b>Drag</b> to orbit · <b>1–6</b> modes · <b>F</b> interpolation · <b>E</b> error view · PSNR is measured against a native render of the same instant</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { TemporalSupersampler } from "3a/t1";
+import { createRenderer, applySky, addLights } from "./shared/look.js";
+
+const params = new URLSearchParams(location.search);
+const QA = params.get("qa") === "1";
+const MAX_W = QA ? 640 : 1280;
+
+// ---------------------------------------------------------------------------- renderer / scene
+// Fixed-size output (see resize()): no DPR scaling, the page sets its own canvas size and does its own display
+// encoding, so the renderer's tone mapping only matters for materials rendered straight to the screen (none here).
+const renderer = createRenderer({ preset: "overcast", antialias: false, maxDpr: 1 });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, "overcast", { fog: { near: 18, far: 46 } });
+const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 80);
+camera.position.set(6, 2.6, 6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.8, 0);
+controls.enableDamping = false;
+
+// Key light is re-aimed every frame in setTime() (moving shadows are part of the temporal test).
+const { key: light } = addLights(scene, { preset: "overcast", shadowExtent: 9, shadowMapSize: 2048 });
+
+// Procedural textures (zero assets).
+function dataTexture(size, fn, srgb = true) {
+  const d = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) d.set(fn(x, y), (y * size + x) * 4);
+  const t = new THREE.DataTexture(d, size, size);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 8;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+const tile = dataTexture(128, (x, y) => {
+  const c = ((x >> 4) + (y >> 4)) & 1 ? 205 : 118;
+  const grout = (x & 15) === 0 || (y & 15) === 0 ? 0.55 : 1;
+  return [c * grout, c * 0.95 * grout, c * 0.86 * grout, 255];
+});
+tile.repeat.set(10, 10);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(30, 30).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: tile, roughness: 0.85 }));
+ground.receiveShadow = true;
+scene.add(ground);
+
+const mat = (c, r = 0.55, m = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
+// Thin geometry: fences, wires, lattice tower (sub-pixel at low render resolution).
+const fenceMat = mat(0xf1e3c2, 0.6);
+for (let side = 0; side < 2; side++) {
+  for (let i = 0; i < 15; i++) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.3, 0.05), fenceMat);
+    post.position.set(-5 + i * 0.7, 0.65, side ? 3.4 : -2.6);
+    post.castShadow = true;
+    scene.add(post);
+  }
+  for (const y of [0.4, 0.85, 1.25]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(10, 0.035, 0.035), fenceMat);
+    rail.position.set(-0.1, y, side ? 3.4 : -2.6);
+    rail.castShadow = true;
+    scene.add(rail);
+  }
+}
+const tower = new THREE.Group();
+const towerMat = mat(0x8fa3b8, 0.4, 0.6);
+for (let i = 0; i < 4; i++) {
+  const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 4.2, 6), towerMat);
+  const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+  leg.position.set(Math.cos(a) * 0.45, 2.1, Math.sin(a) * 0.45);
+  tower.add(leg);
+}
+for (let k = 0; k < 12; k++) {
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.015, 4, 4), towerMat);
+  ring.rotation.set(Math.PI / 2, 0, Math.PI / 4);
+  ring.position.y = 0.3 + k * 0.33;
+  tower.add(ring);
+}
+tower.position.set(3.2, 0, -0.6);
+tower.traverse((o) => { o.castShadow = true; });
+scene.add(tower);
+
+// Rigid movers.
+const box = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), mat(0xd23c2a, 0.45));
+box.castShadow = box.receiveShadow = true;
+scene.add(box);
+// Instanced spheres on a ring.
+const INST = 18;
+const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.22, 24, 16), mat(0xffffff, 0.3, 0.1), INST);
+inst.castShadow = true;
+for (let i = 0; i < INST; i++) inst.setColorAt(i, new THREE.Color().setHSL(i / INST, 0.65, 0.55));
+scene.add(inst);
+// Skinned tentacles (3 bones each).
+const tentacles = [];
+for (let t = 0; t < 3; t++) {
+  const geo = new THREE.CylinderGeometry(0.06, 0.16, 2.4, 20, 24);
+  geo.translate(0, 1.2, 0);
+  const idx = [], wts = [];
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const s = (p.getY(i) / 2.4) * 2;
+    const b = Math.max(0, Math.min(1, Math.floor(s)));
+    const f = Math.min(1, Math.max(0, s - b));
+    idx.push(b, b + 1, 0, 0);
+    wts.push(1 - f, f, 0, 0);
+  }
+  geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(idx, 4));
+  geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(wts, 4));
+  const bones = [new THREE.Bone(), new THREE.Bone(), new THREE.Bone()];
+  bones[1].position.y = 1.2;
+  bones[2].position.y = 1.2;
+  bones[0].add(bones[1]);
+  bones[1].add(bones[2]);
+  const mesh = new THREE.SkinnedMesh(geo, mat(new THREE.Color().setHSL(0.3 + t * 0.12, 0.6, 0.45), 0.5));
+  mesh.add(bones[0]);
+  mesh.bind(new THREE.Skeleton(bones));
+  mesh.position.set(-2.4 + t * 0.9, 0, 0.9 - t * 0.5);
+  mesh.castShadow = true;
+  scene.add(mesh);
+  tentacles.push({ mesh, bones, phase: t * 1.3 });
+}
+
+const m4 = new THREE.Matrix4();
+const q = new THREE.Quaternion();
+const s1 = new THREE.Vector3(1, 1, 1);
+const v3 = new THREE.Vector3();
+let autoCamera = true;
+let animate = true;
+function setTime(t) {
+  if (autoCamera) {
+    const a = 0.6 + 0.18 * t;
+    camera.position.set(7.2 * Math.sin(a), 2.5 + 0.35 * Math.sin(0.7 * t), 7.2 * Math.cos(a));
+    camera.lookAt(controls.target);
+  }
+  box.position.set(-0.2 + 1.4 * Math.sin(0.8 * t), 0.45 + 0.25 * Math.abs(Math.sin(1.6 * t)), 0.4);
+  box.rotation.set(0.3 * t, 0.7 * t, 0);
+  for (let i = 0; i < INST; i++) {
+    const a = (i / INST) * Math.PI * 2 + 0.5 * t;
+    v3.set(Math.cos(a) * 2.1, 0.3 + 0.2 * Math.sin(2 * t + i), Math.sin(a) * 2.1 + 0.4);
+    inst.setMatrixAt(i, m4.compose(v3, q, s1));
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  for (const tn of tentacles) {
+    tn.bones[1].rotation.z = 0.6 * Math.sin(1.5 * t + tn.phase);
+    tn.bones[2].rotation.z = 0.8 * Math.sin(1.9 * t + tn.phase + 0.7);
+    tn.bones[0].rotation.x = 0.25 * Math.sin(1.1 * t + tn.phase);
+  }
+  const la = 0.9 + 0.25 * t;
+  light.position.set(7 * Math.cos(la), 8, 7 * Math.sin(la));
+  scene.updateMatrixWorld(true);
+  for (const tn of tentacles) tn.mesh.skeleton.update();
+}
+
+// ---------------------------------------------------------------------------- SR + display
+let W = 2, H = 2;
+const sr = new TemporalSupersampler(renderer, { width: W, height: H, scale: 0.5, mode: "t1", interpolation: false });
+const nativeRT = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+const fgRT = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType });
+
+const ENC = /* glsl */ `
+vec3 toDisplay(vec3 c) {
+  c = c / (1.0 + 0.12 * c);   // gentle highlight roll-off
+  c = clamp(c, 0.0, 1.0);
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}`;
+const displayQuad = new FullScreenQuad(new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  depthTest: false,
+  depthWrite: false,
+  uniforms: { tSrc: { value: null }, tRef: { value: null }, uView: { value: 0 } },
+  vertexShader: "out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+  fragmentShader: /* glsl */ `
+    precision highp float;
+    uniform sampler2D tSrc; uniform sampler2D tRef; uniform int uView;
+    in vec2 vUv; layout(location = 0) out vec4 outColor;
+    ${ENC}
+    void main() {
+      vec4 s = texture(tSrc, vUv);
+      if (uView == 1) { outColor = vec4(toDisplay(s.rgb), 1.0); return; }
+      if (uView == 2) { outColor = vec4(abs(toDisplay(s.rgb) - toDisplay(texture(tRef, vUv).rgb)) * 4.0, 1.0); return; }
+      if (uView == 3) { vec2 m = s.xy * vec2(textureSize(tSrc, 0)) * 0.25; outColor = vec4(0.5 + m, 0.5 - 0.5 * (m.x + m.y), 1.0); return; }
+      outColor = vec4(toDisplay(s.rgb), 1.0);
+    }`,
+}));
+// 8x8-block MSE in display space (read back at 1/64 resolution).
+const errRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+const errQuad = new FullScreenQuad(new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  depthTest: false,
+  depthWrite: false,
+  uniforms: { tSrc: { value: null }, tRef: { value: null } },
+  vertexShader: "void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }",
+  fragmentShader: /* glsl */ `
+    precision highp float;
+    uniform sampler2D tSrc; uniform sampler2D tRef;
+    layout(location = 0) out vec4 outColor;
+    ${ENC}
+    void main() {
+      ivec2 size = textureSize(tSrc, 0);
+      ivec2 o = ivec2(gl_FragCoord.xy) * 8;
+      float s = 0.0; float n = 0.0;
+      for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+        ivec2 p = o + ivec2(x, y);
+        if (p.x >= size.x || p.y >= size.y) continue;
+        vec3 d = toDisplay(texelFetch(tSrc, p, 0).rgb) - toDisplay(texelFetch(tRef, p, 0).rgb);
+        s += dot(d, d) / 3.0; n += 1.0;
+      }
+      outColor = vec4(s, n, 0.0, 1.0);
+    }`,
+}));
+let errBuf = new Float32Array(4);
+
+function resize() {
+  const vw = Math.max(64, innerWidth), vh = Math.max(64, innerHeight);
+  const k = Math.min(1, MAX_W / vw);
+  W = Math.round(vw * k);
+  H = Math.round(vh * k);
+  renderer.setSize(W, H, false);
+  renderer.domElement.style.width = "100%";
+  renderer.domElement.style.height = "100%";
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
+  sr.setSize(W, H);
+  nativeRT.setSize(W, H);
+  fgRT.setSize(W, H);
+  errRT.setSize(Math.ceil(W / 8), Math.ceil(H / 8));
+  errBuf = new Float32Array(errRT.width * errRT.height * 4);
+}
+addEventListener("resize", resize);
+resize();
+
+// ---------------------------------------------------------------------------- UI state
+let mode = "t1";
+let interp = false;
+let showErr = false;
+let simTime = QA ? 2.0 : 0;
+let presentIndex = 0;
+let msEma = 0;
+let psnrEma = NaN;
+let lastPsnr = NaN;
+let generated = false;
+const DT = 1 / 60;
+
+function setMode(m) {
+  mode = m;
+  for (const b of document.querySelectorAll("#modes .mini-btn")) b.classList.toggle("active", b.dataset.mode === m);
+  if (m !== "native" && m !== "mv") sr.setMode(m);
+  if (m === "mv") sr.setMode("t1");
+  sr.reset();
+  psnrEma = NaN;
+}
+function setScale(s) {
+  for (const b of document.querySelectorAll("#scales .mini-btn")) b.classList.toggle("active", Number(b.dataset.scale) === s);
+  sr.scale = s;
+  psnrEma = NaN;
+}
+function setInterp(on) {
+  interp = on;
+  sr.interpolation = on;
+  document.getElementById("btn-fg").classList.toggle("active", on);
+  document.getElementById("btn-fg").textContent = `Interpolation: ${on ? "on" : "off"}`;
+  presentIndex = 0;
+  psnrEma = NaN;
+}
+function setErr(on) {
+  showErr = on;
+  document.getElementById("btn-err").classList.toggle("active", on);
+  document.getElementById("btn-err").textContent = `Error ×4: ${on ? "on" : "off"}`;
+}
+document.getElementById("modes").addEventListener("click", (e) => { const m = e.target.closest("[data-mode]"); if (m) setMode(m.dataset.mode); });
+document.getElementById("scales").addEventListener("click", (e) => { const s = e.target.closest("[data-scale]"); if (s) setScale(Number(s.dataset.scale)); });
+document.getElementById("btn-fg").addEventListener("click", () => setInterp(!interp));
+document.getElementById("btn-err").addEventListener("click", () => setErr(!showErr));
+document.getElementById("btn-auto").addEventListener("click", (e) => {
+  autoCamera = !autoCamera;
+  e.target.classList.toggle("active", autoCamera);
+  e.target.textContent = `Auto camera: ${autoCamera ? "on" : "off"}`;
+});
+document.getElementById("btn-anim").addEventListener("click", (e) => {
+  animate = !animate;
+  e.target.classList.toggle("active", animate);
+  e.target.textContent = `Animate: ${animate ? "on" : "off"}`;
+});
+controls.addEventListener("start", () => {
+  autoCamera = false;
+  const b = document.getElementById("btn-auto");
+  b.classList.remove("active");
+  b.textContent = "Auto camera: off";
+});
+addEventListener("keydown", (e) => {
+  const list = ["native", "bilinear", "taa", "isr", "t1", "mv"];
+  if (e.key >= "1" && e.key <= "6") setMode(list[Number(e.key) - 1]);
+  else if (e.key === "f" || e.key === "F") setInterp(!interp);
+  else if (e.key === "e" || e.key === "E") setErr(!showErr);
+});
+
+// ---------------------------------------------------------------------------- frame
+function renderNative(t) {
+  setTime(t);
+  renderer.setRenderTarget(nativeRT);
+  renderer.clear();
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+}
+function measure(tex) {
+  errQuad.material.uniforms.tSrc.value = tex;
+  errQuad.material.uniforms.tRef.value = nativeRT.texture;
+  renderer.setRenderTarget(errRT);
+  errQuad.render(renderer);
+  renderer.readRenderTargetPixels(errRT, 0, 0, errRT.width, errRT.height, errBuf);
+  renderer.setRenderTarget(null);
+  let s = 0, n = 0;
+  for (let i = 0; i < errBuf.length; i += 4) { s += errBuf[i]; n += errBuf[i + 1]; }
+  const p = 10 * Math.log10(1 / Math.max(1e-10, s / Math.max(1, n)));
+  lastPsnr = p;
+  psnrEma = Number.isFinite(psnrEma) ? psnrEma * 0.9 + p * 0.1 : p;
+}
+function display(tex, view) {
+  displayQuad.material.uniforms.tSrc.value = tex;
+  displayQuad.material.uniforms.tRef.value = nativeRT.texture;
+  displayQuad.material.uniforms.uView.value = view;
+  renderer.setRenderTarget(null);
+  displayQuad.render(renderer);
+}
+
+const statsEl = document.getElementById("stats");
+let frameNo = 0;
+function frame() {
+  const t0 = performance.now();
+  if (!autoCamera) controls.update();
+  // Fixed step per presented frame (deterministic, also under ?qa=1).
+  if (animate) simTime += DT;
+  const lead = animate ? DT : 0;
+  let tex;
+  let refTime = simTime;
+  generated = false;
+  if (mode === "native") {
+    renderNative(simTime);
+    tex = nativeRT.texture;
+  } else if (!interp) {
+    setTime(simTime);
+    sr.render(scene, camera);
+    tex = mode === "mv" ? sr.velocity.texture : sr.texture;
+  } else {
+    // Real frames are rendered every second present, one step ahead (time t + DT); the present in between
+    // shows the generated mid frame (time t), the next one the real frame (whose time has then come).
+    if ((presentIndex & 1) === 0) {
+      setTime(simTime + lead);
+      sr.render(scene, camera);
+      if (sr.interpolator.frameCount >= 2) {
+        sr.interpolate(fgRT, 0.5);
+        tex = fgRT.texture;
+        generated = true;
+      } else {
+        tex = sr.texture;
+        refTime = simTime + lead;
+      }
+    } else {
+      tex = sr.texture;
+    }
+    if (mode === "mv") tex = sr.velocity.texture;
+    presentIndex++;
+  }
+  const needRef = mode !== "native" && mode !== "mv" && (showErr || frameNo % 10 === 0);
+  if (needRef) {
+    renderNative(refTime);
+    if (frameNo % 10 === 0) measure(tex);
+  }
+  display(tex, mode === "mv" ? 3 : showErr && needRef ? 2 : 1);
+  const ms = performance.now() - t0;
+  msEma = msEma ? msEma * 0.92 + ms * 0.08 : ms;
+  if (frameNo % 10 === 0) {
+    const label = { native: "native", bilinear: "bilinear upscale", taa: "plain TAA upscale", isr: "T1 ISR (spatial)", t1: "T1 SR (Mob-SS)", mv: "motion vectors" }[mode];
+    statsEl.innerHTML =
+      `mode <b>${label}</b>${interp ? (generated ? " · <b>generated frame</b>" : " · real frame") : ""}<br>` +
+      `output <b>${W}×${H}</b> · render <b>${mode === "native" ? `${W}×${H}` : `${sr.renderWidth}×${sr.renderHeight}`}</b><br>` +
+      `PSNR vs native <b>${mode === "native" || mode === "mv" ? "—" : `${lastPsnr.toFixed(2)} dB`}</b> (avg ${Number.isFinite(psnrEma) ? psnrEma.toFixed(2) : "—"})<br>` +
+      `frame <b>${msEma.toFixed(1)} ms</b> (CPU wall, incl. reference)`;
+  }
+  frameNo++;
+}
+
+setTime(simTime);
+renderer.setAnimationLoop(frame);
+
+window.__EXAMPLE__ = { THREE, renderer, scene, camera, controls, sr, setMode, setScale, setInterp, setErr, setTime, get psnr() { return lastPsnr; } };
+</script>
+</body>
+</html>

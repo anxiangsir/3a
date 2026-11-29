@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js 底层 WebGL2 传统图形学实验室 — Fire-X 燃烧灭火 · LBM 自由表面 · MPM 干湿沙土 · 光追高斯/SVGF/烘焙</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top { max-width: calc(100vw - 366px); }
+  .tabs { display: grid; grid-template-columns: 1fr; gap: 5px; margin-bottom: 10px; }
+  .tab-btn { padding: 7px 10px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; text-align: left; }
+  .tab-btn kbd { font-size: 10px; padding: 1px 6px; color: #cbd5e1; }
+  .explain {
+    font-size: 11.5px; line-height: 1.5; color: var(--lab-dim); background: rgba(255, 255, 255, 0.04);
+    border-left: 3px solid var(--lab-accent); border-radius: 4px; padding: 7px 9px; margin-bottom: 10px;
+  }
+  .btn-row { display: flex; gap: 6px; margin-bottom: 8px; }
+  .act-btn { flex: 1; }
+  .act-btn.primary { background: rgba(239, 68, 68, 0.22); border-color: #f87171; color: #fecaca; }
+  .stats { margin-bottom: 0; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>3a.js 底层 WebGL2 传统图形学与连续介质实验室</h1>
+  <p>100% 纯数学物理方程 + #version 300 es MRT 着色器（零神经网络 / 零黑盒权重）</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">切换底层算法试验场 (1–5)</div>
+  <div class="tabs">
+    <button class="tab-btn active" data-mode="firex" type="button"><span>Fire-X 化学计量燃烧与喷水灭火</span><kbd>1</kbd></button>
+    <button class="tab-btn" data-mode="lbm" type="button"><span>WebGL2 MRT 自由表面格子玻尔兹曼</span><kbd>2</kbd></button>
+    <button class="tab-btn" data-mode="mpm" type="button"><span>MPM-Lite 干沙滑移 vs 湿泥粘聚</span><kbd>3</kbd></button>
+    <button class="tab-btn" data-mode="grt" type="button"><span>无散核动态 3D 高斯光追 (3DGRT)</span><kbd>4</kbd></button>
+    <button class="tab-btn" data-mode="bake" type="button"><span>UV 光照贴图烘焙 + 接触阴影 + SSS</span><kbd>5</kbd></button>
+  </div>
+  <div class="explain" id="explain"></div>
+  <div class="btn-row">
+    <button class="act-btn primary" id="btn-act" type="button">触发交互 [Space]</button>
+    <button class="act-btn" id="btn-reset" type="button">重置 [R]</button>
+  </div>
+  <div class="stats" id="stats">初始化中...</div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  FireXCombustion2D,
+  FreeSurfaceLbm2D,
+  MpmSandMud3D,
+  GaussianRayTracer,
+  advectGaussiansDivergenceFree,
+  computeCov3DFromScaleQuat,
+  WebglLightmapBaker,
+  ScreenSpaceContactShadows,
+  SeparableSubsurfaceScattering,
+} from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize } from "./shared/look.js";
+
+const renderer = createRenderer({ preset: "studio", antialias: false });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, "studio", { fog: { near: 24, far: 80 } });
+
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 120);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+const { key: sun } = addLights(scene, { preset: "studio", shadowExtent: 8, target: [0, 1, 0] });
+// Rasterized tabs (Fire-X, LBM, MPM) draw through the HDR post stack; the Gaussian tracer and the bake/SSS tab keep their own output paths.
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.25, radius: 0.5, threshold: 1.0 }, vignette: 0.28 });
+
+const root = new THREE.Group();
+scene.add(root);
+
+let mode = "firex";
+let state = null;
+
+function clearState() {
+  if (state?.dispose) state.dispose();
+  while (root.children.length) {
+    const c = root.children.pop();
+    c.geometry?.dispose?.();
+    c.material?.map?.dispose?.();
+    c.material?.dispose?.();
+  }
+  state = null;
+}
+
+function buildFireX() {
+  const fire = new FireXCombustion2D(renderer, { width: 128, height: 128, pressureIterations: 16 });
+  fire.addFuelJet({ x: 0.42, y: 0.10, radius: 0.065, fuelRate: 3.4, tempK: 1550, vy: 1.9 });
+  fire.addFuelJet({ x: 0.58, y: 0.10, radius: 0.065, fuelRate: 3.4, tempK: 1550, vy: 1.9 });
+  for (let i = 0; i < 45; i++) fire.step(0.016);
+  // The display texture carries straight alpha (smoke + glow + mist) for compositing: empty cells vanish over the sky.
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.2, 5.2),
+    new THREE.MeshBasicMaterial({ map: fire.texture, side: THREE.DoubleSide, transparent: true, depthWrite: false }),
+  );
+  plane.position.set(0, 2.6, 0);
+  root.add(plane);
+  addGround(root, { preset: "studio", radius: 24 });
+  let spraying = false;
+  state = {
+    fire,
+    spraying,
+    trigger() {
+      this.spraying = !this.spraying;
+      fire.clearNozzles();
+      if (this.spraying) {
+        fire.addWaterNozzle({ x: 0.5, y: 0.62, vx: 0.0, vy: -2.4, radius: 0.14, rate: 5.5 });
+      }
+    },
+    step(dt) { fire.step(Math.min(0.02, dt)); },
+    render() { post.render(); },
+    hud() {
+      const d = fire.readDiagnostics();
+      return `最高火焰温度: <b>${d.peakTempK} K</b> · 燃烧格数: <b>${d.burningCells}</b><br>喷水灭火状态: <b>${this.spraying ? "高压水雾开启" : "自由燃烧"}</b> · NaN: <b>${d.hasNaN ? "异常" : "0"}</b>`;
+    },
+    dispose() { fire.dispose(); },
+  };
+}
+
+function buildLbm() {
+  const lbm = new FreeSurfaceLbm2D(renderer, { width: 128, height: 96, omega: 1.76 });
+  lbm.initDamBreak({ x0: 0.06, x1: 0.36, y0: 0.04, y1: 0.68, dropCenter: [0.68, 0.65], dropRadius: 0.11 });
+  lbm.step(56);
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(6.4, 4.8),
+    new THREE.MeshBasicMaterial({ map: lbm.texture, side: THREE.DoubleSide }),
+  );
+  plane.position.set(0, 2.4, 0);
+  root.add(plane);
+  addGround(root, { preset: "studio", radius: 24 });
+  state = {
+    lbm,
+    trigger() {
+      lbm.initDamBreak({ x0: 0.62, x1: 0.94, y0: 0.04, y1: 0.72, dropCenter: [0.32, 0.72], dropRadius: 0.13 });
+    },
+    step() { lbm.step(4); },
+    render() { post.render(); },
+    hud() {
+      const d = lbm.readDiagnostics();
+      return `D2Q9 MRT 总液体质量: <b>${d.totalMass.toFixed(1)}</b><br>液体格 / 自由界面格: <b>${d.liquidCells} / ${d.interfaceCells}</b> · NaN: <b>${d.hasNaN ? "异常" : "0"}</b>`;
+    },
+    dispose() { lbm.dispose(); },
+  };
+}
+
+function buildMpm() {
+  addGround(root, { preset: "studio", radius: 12, gridSpacing: 0.5 });
+
+  const mpm = new MpmSandMud3D({ boundsMin: [-3.8, 0, -2.2], boundsMax: [3.8, 4.2, 2.2], cellSize: 0.25, maxParticles: 6000 });
+  // Left column: Dry desert sand (`saturation = 0` -> slumps into 32-deg cone!)
+  mpm.spawnBlock([-2.4, 0.08, -0.6], [-1.2, 2.2, 0.6], { saturation: 0.0, spacingFactor: 0.56 });
+  // Right column: Capillary wet mud (`saturation = 0.85` -> holds cohesive cliff!)
+  mpm.spawnBlock([1.2, 0.08, -0.6], [2.4, 2.2, 0.6], { saturation: 0.85, spacingFactor: 0.56 });
+  for (let i = 0; i < 42; i++) mpm.step(1 / 60);
+
+  const inst = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(1, 7, 5),
+    new THREE.MeshStandardMaterial({ roughness: 0.85 }),
+    mpm.maxParticles,
+  );
+  inst.setColorAt(0, new THREE.Color(1, 1, 1));
+  inst.castShadow = true;
+  inst.receiveShadow = true;
+  root.add(inst);
+  mpm.syncInstancedMesh(inst);
+
+  state = {
+    mpm,
+    inst,
+    trigger() { mpm.sprayWater([-1.8, 0.8, 0], 1.6, 0.55); },
+    step(dt) { mpm.step(Math.min(1 / 60, dt)); mpm.syncInstancedMesh(inst); },
+    render() { post.render(); },
+    hud() {
+      const d = mpm.diagnostics();
+      return `MPM 颗粒数: <b>${d.particleCount}</b> · 峰值高度: <b>${d.peakHeightY} m</b><br>横向坍塌跨度: <b>${d.spreadX} m</b> · 平均含水饱和度: <b>${(d.meanSaturation * 100).toFixed(1)}%</b>`;
+    },
+    dispose() { inst.geometry.dispose(); inst.material.dispose(); },
+  };
+}
+
+function buildGrt() {
+  const count = 96;
+  const centers = new Float64Array(count * 3);
+  const cov6 = new Float64Array(count * 6);
+  const colors = new Float32Array(count * 3);
+  const opacities = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 6;
+    const r = 0.9 + (i / count) * 1.4;
+    centers[i * 3] = Math.cos(a) * r;
+    centers[i * 3 + 1] = 0.9 + (i / count) * 2.1;
+    centers[i * 3 + 2] = Math.sin(a) * r;
+    computeCov3DFromScaleQuat(0.26, 0.14, 0.18, 0, Math.sin(a * 0.5), 0, Math.cos(a * 0.5), cov6, i * 6);
+    colors[i * 3] = 1.0;
+    colors[i * 3 + 1] = 0.32 + 0.58 * (1 - i / count);
+    colors[i * 3 + 2] = 0.15 + 0.75 * (i / count);
+    opacities[i] = 0.78;
+  }
+  const grt = new GaussianRayTracer(renderer, { maxGaussians: count, groundY: 0 });
+  const kernels = [
+    { center: [0, 1.8, 0], weight: [0, 1.4, 0], sigma: 1.6 },
+    { center: [0.8, 1.4, 0], weight: [-0.8, 0.3, 1.1], sigma: 1.3 },
+  ];
+  grt.buildBvh(centers, cov6, colors, opacities, count);
+
+  state = {
+    grt,
+    centers,
+    cov6,
+    colors,
+    opacities,
+    count,
+    trigger() { kernels[0].weight[1] *= -1; },
+    step(dt) {
+      advectGaussiansDivergenceFree(centers, cov6, count, kernels, Math.min(0.02, dt));
+      grt.buildBvh(centers, cov6, colors, opacities, count);
+    },
+    render() { grt.render(camera); },
+    hud() {
+      const det0 =
+        cov6[0] * (cov6[3] * cov6[5] - cov6[4] * cov6[4]) -
+        cov6[1] * (cov6[1] * cov6[5] - cov6[4] * cov6[2]) +
+        cov6[2] * (cov6[1] * cov6[4] - cov6[3] * cov6[2]);
+      return `光线追踪 3DGS 图元: <b>${count}</b> · BVH 节点: <b>${grt.nodeCount}</b><br>无散核协方差体积 det(Σ₀): <b>${det0.toExponential(4)}</b> (严格保体积)`;
+    },
+    dispose() { grt.dispose(); },
+  };
+}
+
+function buildBakeSss() {
+  const bakeGroup = new THREE.Group();
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(6, 0.2, 6), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 }));
+  floor.position.y = -0.1;
+  const redWall = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3.2, 4.5), new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.7 }));
+  redWall.position.set(-2.2, 1.5, 0);
+  const jadeStatue = new THREE.Mesh(new THREE.TorusKnotGeometry(0.68, 0.24, 64, 16), new THREE.MeshStandardMaterial({ color: 0x34d399, roughness: 0.28 }));
+  jadeStatue.position.set(0, 1.25, 0);
+  bakeGroup.add(floor, redWall, jadeStatue);
+  root.add(bakeGroup);
+
+  const baker = new WebglLightmapBaker(renderer, { resolution: 48 });
+  const baked = baker.bake(bakeGroup, { samples: 16, pointLights: [{ position: [1.6, 2.2, 1.4], color: [4.5, 3.4, 1.8], distance: 8 }] });
+  baker.applyToScene(bakeGroup, baked, { intensity: 1.1 });
+
+  const sz = new THREE.Vector2();
+  renderer.getDrawingBufferSize(sz);
+  const sceneRt = new THREE.WebGLRenderTarget(sz.x, sz.y, {
+    type: THREE.HalfFloatType,
+    depthTexture: new THREE.DepthTexture(sz.x, sz.y, THREE.UnsignedIntType),
+  });
+  const contactShadows = new ScreenSpaceContactShadows(renderer, { width: sz.x, height: sz.y });
+  const sss = new SeparableSubsurfaceScattering(renderer, { width: sz.x, height: sz.y, preset: "jade" });
+  const blitScene = new THREE.Scene();
+  const blitCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const blitMat = new THREE.MeshBasicMaterial({ map: sss.outputTarget.texture });
+  blitScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blitMat));
+
+  let sssIdx = 0;
+  const presets = ["jade", "skin", "wax", "blood"];
+  state = {
+    presets,
+    preset: "jade",
+    trigger() {
+      sssIdx = (sssIdx + 1) % presets.length;
+      this.preset = presets[sssIdx];
+      sss.setPreset(this.preset);
+    },
+    step(dt) { jadeStatue.rotation.y += dt * 0.45; },
+    render() {
+      renderer.setRenderTarget(sceneRt);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      const shadowed = contactShadows.render(sceneRt.texture, sceneRt.depthTexture, camera, { lightDirWorld: [5, 9, 5] });
+      sss.render(shadowed, sceneRt.depthTexture, camera);
+      renderer.render(blitScene, blitCam);
+    },
+    hud() {
+      return `UV1 蒙特卡洛烘焙贴图: <b>${baked.resolution}×${baked.resolution} (${baked.samples} spp)</b><br>屏幕空间接触阴影 + 可分离次表面散射预设: <b>${this.preset}</b>`;
+    },
+    dispose() {
+      baker.dispose();
+      baked.lightMapTexture.dispose();
+      sceneRt.dispose();
+      contactShadows.dispose();
+      sss.dispose();
+      blitMat.dispose();
+    },
+  };
+}
+
+const CFG = {
+  firex: {
+    text: "<b>这步干啥：</b>双浮点 MRT 同时推进燃料、氧气、水雾、温度与烟炱，按化学计量比放热并用普朗克黑体辐射着色。<br><b>按空格：</b>打开高压水雾喷头，水滴蒸发吸热+排挤氧气把烈火真实扑灭！",
+    act: "开关高压水雾灭火 [Space]",
+    cam: [0, 2.6, 6.6],
+    target: [0, 2.6, 0],
+    build: buildFireX,
+  },
+  lbm: {
+    text: "<b>这步干啥：</b>3 张 RGBA32F MRT 存 D2Q9 分布函数与 VOF 填充率，零泊松方程全并行跑自由表面飞溅与曲率表面张力。",
+    act: "反向溃坝造浪 [Space]",
+    cam: [0, 2.4, 6.8],
+    target: [0, 2.4, 0],
+    build: buildLbm,
+  },
+  mpm: {
+    text: "<b>这步干啥：</b>MPM-Lite 线性核固定求积点 + Drucker-Prager 岩土屈服面：左堆干沙滑移成安息角圆锥，右堆湿泥靠毛细粘聚力直立不倒！",
+    act: "给左侧干沙浇水变泥浆 [Space]",
+    cam: [0, 2.8, 7.6],
+    target: [0, 1.0, 0],
+    build: buildMpm,
+  },
+  grt: {
+    text: "<b>这步干啥：</b>用解析无散核推进 3D 高斯（严格保协方差行列式体积），每帧建平坦 BVH 上传纹理，在片元里直接做光线追踪投出软阴影与地面反射！",
+    act: "反转无散涡流场 [Space]",
+    cam: [0, 3.2, 7.2],
+    target: [0, 1.5, 0],
+    build: buildGrt,
+  },
+  bake: {
+    text: "<b>这步干啥：</b>WebGL2 UV1 空间蒙特卡洛路径追踪烘焙三通道光照贴图（红墙漫反射溢色清晰可见），叠加屏幕空间接触阴影与 Jimenez 双趟次表面散射。",
+    act: "切换玉石/皮肤/蜡烛/血浆散射 [Space]",
+    cam: [0.8, 2.3, 5.4],
+    target: [-0.2, 1.1, 0],
+    build: buildBakeSss,
+  },
+};
+
+function switchMode(m) {
+  clearState();
+  mode = m;
+  const c = CFG[m];
+  document.getElementById("explain").innerHTML = c.text;
+  document.getElementById("btn-act").textContent = c.act;
+  camera.position.set(...c.cam);
+  controls.target.set(...c.target);
+  controls.update();
+  document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+  c.build();
+}
+
+document.querySelectorAll(".tab-btn").forEach((b) => { b.onclick = () => switchMode(b.dataset.mode); });
+document.getElementById("btn-act").onclick = () => state?.trigger?.();
+document.getElementById("btn-reset").onclick = () => switchMode(mode);
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Digit1") switchMode("firex");
+  else if (e.code === "Digit2") switchMode("lbm");
+  else if (e.code === "Digit3") switchMode("mpm");
+  else if (e.code === "Digit4") switchMode("grt");
+  else if (e.code === "Digit5") switchMode("bake");
+  else if (e.code === "Space") { e.preventDefault(); state?.trigger?.(); }
+  else if (e.code === "KeyR") switchMode(mode);
+});
+autoResize(renderer, camera, post);
+
+switchMode("firex");
+const clock = new THREE.Clock();
+let frame = 0;
+const statsEl = document.getElementById("stats");
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.033, clock.getDelta());
+  state?.step?.(dt);
+  controls.update();
+  state?.render?.();
+  if ((frame++ & 3) === 0 && state?.hud) statsEl.innerHTML = state.hud();
+}
+animate();
+
+window.__EXAMPLE__ = {
+  THREE,
+  renderer,
+  post,
+  scene,
+  camera,
+  switchMode,
+  trigger: () => state?.trigger?.(),
+  step: (dt) => state?.step?.(dt),
+  render: () => state?.render?.(),
+  getState: () => state,
+};
+</script>
+</body>
+</html>

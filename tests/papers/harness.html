@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<link rel="icon" href="data:," />
+<title>3a.js paper-fx WebGL2 test harness</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three/build/three.module.js",
+    "three/addons/": "/vendor/three/examples/jsm/",
+    "three-mesh-bvh": "/vendor/three-mesh-bvh/src/index.js"
+  }
+}
+</script>
+<style>html, body { margin: 0; background: #000; } canvas { display: block; }</style>
+</head>
+<body>
+<canvas id="c" width="256" height="256"></canvas>
+<script type="module">
+// Pre-resolve the importmap so `page.evaluate(() => import("/packages/action-3d/X.js"))` can use bare `three` imports.
+await import("three");
+window.__HARNESS_READY__ = true;
+</script>
+</body>
+</html>

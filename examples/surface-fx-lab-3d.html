@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Surface FX Lab — Constant-Time Glints &amp; Wave Textures for Extreme Deformation</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top p { white-space: pre-wrap; }
+  .stats { white-space: pre; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>Surface FX Lab · 常数时间闪光 NDF (Kemppinen 2025) · 极端形变波动纹理 (Kalinov 2026)</h1>
+  <p id="hud-stats">…</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Glints · 雪 / 金属漆 / 宝石 (按 G 切换)</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-glint" type="button">Glinty NDF</button>
+    <button class="mini-btn" id="btn-plain" type="button">Plain GGX</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div class="row-head"><span>微面密度 log10(P)</span><span id="v-den">5.6</span></div>
+    <input id="s-den" type="range" min="4" max="7" step="0.05" value="5.6">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>微面粗糙度 σ_μ</span><span id="v-mic">0.02</span></div>
+    <input id="s-mic" type="range" min="0.004" max="0.12" step="0.002" value="0.02">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>像素滤波 σ (px)</span><span id="v-fil">0.5</span></div>
+    <input id="s-fil" type="range" min="0.3" max="1.5" step="0.05" value="0.5">
+  </div>
+
+  <div class="sec-title">Wave textures · 熔岩 / 橡皮泥 / 泥浆 (按 W 切换)</div>
+  <div class="mini-row three">
+    <button class="mini-btn" id="btn-advect" type="button">UV 平流</button>
+    <button class="mini-btn active" id="btn-spectrum" type="button">谱重缩放</button>
+    <button class="mini-btn" id="btn-isotropy" type="button">保各向同性</button>
+  </div>
+  <div class="mini-row three" style="margin-top:6px">
+    <button class="mini-btn active" id="btn-lava" type="button">熔岩流</button>
+    <button class="mini-btn" id="btn-putty" type="button">拉伸橡皮泥</button>
+    <button class="mini-btn" id="btn-sludge" type="button">倾泻泥浆</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div class="row-head"><span>最大拉伸倍率</span><span id="v-str">12</span></div>
+    <input id="s-str" type="range" min="2" max="30" step="1" value="12">
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-anim" type="button">动画: 开</button>
+    <button class="mini-btn" id="btn-metric" type="button">度量: 屏幕导数</button>
+  </div>
+
+  <div class="sec-title">Live numbers</div>
+  <div class="stats" id="stats">…</div>
+</div>
+
+<div class="hint"><b>拖拽</b> 环绕观察 · <b>滚轮</b> 推近看单个闪光点 · <b>G</b> 切换闪光/GGX · <b>W</b> 切换纹理算法</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { patchGlintMaterial, patchDeformableWaveTexture, WaveSurfaceMetric, StretchDeformer } from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize } from "./shared/look.js";
+
+const params = new URLSearchParams(location.search);
+const QA = params.get("qa") === "1";
+
+const renderer = createRenderer({ preset: "night", exposure: 1.1 });
+
+const scene = new THREE.Scene();
+// Night sky as the visible backdrop only: the glint NDF samples the page's own hot-spot PMREM environment below.
+applySky(renderer, scene, "night", { environment: false, fog: { near: 10, far: 40 } });
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.02, 200);
+camera.position.set(0.2, 5.6, 11.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(-1.0, 0.4, 0);
+controls.enableDamping = true;
+
+// Procedural environment: gradient sky + a few hot spots, PMREM-filtered so the glint env sampling has structure.
+const envScene = new THREE.Scene();
+{
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(40, 32, 16), new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true }));
+  const pos = sky.geometry.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const t = THREE.MathUtils.clamp(pos.getY(i) / 40 * 0.5 + 0.5, 0, 1);
+    const c = new THREE.Color().setHSL(0.6, 0.45, 0.08 + t * 0.35);
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+  sky.geometry.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  envScene.add(sky);
+  const lamp = (x, y, z, c, s) => { const m = new THREE.Mesh(new THREE.SphereGeometry(s, 12, 8), new THREE.MeshBasicMaterial({ color: c })); m.position.set(x, y, z); envScene.add(m); };
+  lamp(10, 18, -6, new THREE.Color(14, 12, 9), 3);
+  lamp(-14, 8, 10, new THREE.Color(2, 4, 9), 4);
+  lamp(0, 25, 0, new THREE.Color(5, 5, 6), 2);
+}
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envMap = pmrem.fromScene(envScene, 0.02).texture;
+scene.environment = envMap;
+
+const { key: sun } = addLights(scene, { preset: "night", shadowExtent: 9, target: [-1, 0.5, 0.5] });
+const fill = new THREE.PointLight(0x8fb6ff, 25, 30);
+fill.position.set(-4, 3, 4);
+scene.add(fill);
+
+const floor = addGround(scene, { preset: "night", radius: 30, y: -0.02 });
+
+// ---------------------------------------------------------------- glint showcase: snow mound, car panel, gem relic
+const glintSets = [];
+const addGlintPair = ({ geometry, position, base, glint }) => {
+  const plain = new THREE.MeshPhysicalMaterial(base);
+  const glinty = new THREE.MeshPhysicalMaterial(base);
+  const uniforms = patchGlintMaterial(glinty, { env: true, ...glint });
+  const mesh = new THREE.Mesh(geometry, glinty);
+  mesh.position.copy(position);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  glintSets.push({ mesh, plain, glinty, uniforms, baseDensity: glint.density, baseMicro: glint.microRoughness });
+};
+const snowGeo = new THREE.SphereGeometry(1.1, 96, 64);
+snowGeo.scale(1.4, 0.55, 1.1);
+addGlintPair({ geometry: snowGeo, position: new THREE.Vector3(-3.3, 0.6, 0), base: { color: 0xf4f7ff, roughness: 0.45, metalness: 0, clearcoat: 0, specularIntensity: 1.5 }, glint: { density: 2.5e5, microRoughness: 0.03, uvScale: 2.5, seed: 11 } });
+const panelGeo = new THREE.CylinderGeometry(1.45, 1.45, 1.4, 96, 1, true, Math.PI * 0.95, Math.PI * 1.1);
+addGlintPair({ geometry: panelGeo, position: new THREE.Vector3(0, 0.9, -0.3), base: { color: 0x7a1020, roughness: 0.25, metalness: 0.85, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide }, glint: { density: 1.2e6, microRoughness: 0.012, uvScale: 3, colorMix: 0.6, colorA: 0xffd080, colorB: 0x80c0ff, seed: 23 } });
+const gemGeo = new THREE.IcosahedronGeometry(0.95, 0);
+addGlintPair({ geometry: gemGeo, position: new THREE.Vector3(2.6, 1.0, 0.2), base: { color: 0x2cc5a8, roughness: 0.2, metalness: 0.4, flatShading: true }, glint: { density: 6e4, microRoughness: 0.008, worldUv: true, uvScale: 1.5, anisotropy: 0.5, anisotropyRotation: 0.6, ndf: "beckmann", seed: 5 } });
+
+// ---------------------------------------------------------------- wave-texture showcase: one deformable sheet, 3 presets
+const SHEET_W = 4, SHEET_D = 3;
+const sheetGeo = new THREE.PlaneGeometry(SHEET_W, SHEET_D, 96, 72).rotateX(-Math.PI / 2);
+const sheetMetric = new WaveSurfaceMetric(sheetGeo);
+const sheet = new THREE.Mesh(sheetGeo, null);
+sheet.castShadow = true;
+sheet.receiveShadow = true;
+sheet.position.set(-4.4, 0.02, 1.5);
+sheet.rotation.y = Math.PI / 2; // local +x (stretch direction) → world -z: the surface flows away from the camera
+scene.add(sheet);
+const presets = {
+  lava: { kind: "lava", opts: { frequency: 14, colorA: 0x1a0603, colorB: 0x5a3a2a, emissive: 0xff4a08, emissivePower: 2.5, contrast: 6, roughnessA: 0.95, roughnessB: 0.55, bump: 1.5 } },
+  putty: { kind: "putty", opts: { frequency: 12, colorA: 0xc83a7a, colorB: 0xffd0e8, contrast: 5, roughnessA: 0.7, roughnessB: 0.35, bump: 2.5 } },
+  sludge: { kind: "sludge", opts: { frequency: 18, colorA: 0x0a1408, colorB: 0x6f8a3a, contrast: 7, roughnessA: 0.9, roughnessB: 0.25, bump: 1.0 } },
+};
+const waveMats = {};
+const buildWaveMats = () => {
+  for (const k of Object.keys(waveMats)) for (const m of Object.values(waveMats[k])) m.dispose();
+  for (const [name, p] of Object.entries(presets)) {
+    waveMats[name] = {};
+    for (const mode of ["advect", "spectrum", "isotropy"]) {
+      const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+      patchDeformableWaveTexture(m, { mode, directions: 32, metric: state.metric, restScale: SHEET_W, ...p.opts });
+      waveMats[name][mode] = m;
+    }
+  }
+};
+
+const state = { glint: true, mode: "spectrum", preset: "lava", maxStretch: 12, anim: !QA, metric: "derivative", t: QA ? 2.4 : 0 };
+buildWaveMats();
+let deformer = new StretchDeformer(sheetGeo, { kind: presets[state.preset].kind, maxStretch: state.maxStretch, period: 10, metric: sheetMetric });
+
+const ui = (id) => document.getElementById(id);
+const setActive = (ids, active) => ids.forEach((id) => ui(id).classList.toggle("active", id === active));
+const applyGlint = () => { for (const g of glintSets) g.mesh.material = state.glint ? g.glinty : g.plain; setActive(["btn-glint", "btn-plain"], state.glint ? "btn-glint" : "btn-plain"); };
+const applyWave = () => {
+  sheet.material = waveMats[state.preset][state.mode];
+  setActive(["btn-advect", "btn-spectrum", "btn-isotropy"], `btn-${state.mode}`);
+  setActive(["btn-lava", "btn-putty", "btn-sludge"], `btn-${state.preset}`);
+  ui("btn-metric").textContent = state.metric === "attribute" ? "度量: 顶点属性" : "度量: 屏幕导数";
+};
+const rebuildDeformer = () => { deformer.apply(1); deformer = new StretchDeformer(sheetGeo, { kind: presets[state.preset].kind, maxStretch: state.maxStretch, period: 10, metric: sheetMetric }); };
+ui("btn-glint").onclick = () => { state.glint = true; applyGlint(); };
+ui("btn-plain").onclick = () => { state.glint = false; applyGlint(); };
+for (const mode of ["advect", "spectrum", "isotropy"]) ui(`btn-${mode}`).onclick = () => { state.mode = mode; applyWave(); };
+for (const p of ["lava", "putty", "sludge"]) ui(`btn-${p}`).onclick = () => { state.preset = p; rebuildDeformer(); applyWave(); };
+ui("btn-anim").onclick = () => { state.anim = !state.anim; ui("btn-anim").textContent = `动画: ${state.anim ? "开" : "关"}`; ui("btn-anim").classList.toggle("active", state.anim); };
+ui("btn-metric").onclick = () => { state.metric = state.metric === "attribute" ? "derivative" : "attribute"; buildWaveMats(); applyWave(); };
+const bindRange = (id, label, fmt, fn) => { const el = ui(id); const upd = () => { ui(label).textContent = fmt(+el.value); fn(+el.value); }; el.oninput = upd; upd(); };
+bindRange("s-den", "v-den", (v) => v.toFixed(2), (v) => { for (const g of glintSets) g.uniforms.uGlintN0.value = Math.sqrt(g.baseDensity * 10 ** (v - 5.6)); });
+bindRange("s-mic", "v-mic", (v) => v.toFixed(3), (v) => { for (const g of glintSets) g.uniforms.uGlintMicro.value = (g.baseMicro * v) / 0.02; });
+bindRange("s-fil", "v-fil", (v) => v.toFixed(2), (v) => { for (const g of glintSets) g.uniforms.uGlintFilter.value = v; });
+bindRange("s-str", "v-str", (v) => v.toFixed(0), (v) => { state.maxStretch = v; rebuildDeformer(); });
+addEventListener("keydown", (e) => {
+  if (e.key === "g" || e.key === "G") { state.glint = !state.glint; applyGlint(); }
+  if (e.key === "w" || e.key === "W") { state.mode = state.mode === "advect" ? "spectrum" : state.mode === "spectrum" ? "isotropy" : "advect"; applyWave(); }
+});
+applyGlint();
+applyWave();
+
+// Bloom catches the glint hot spots and the lava emissive; the scene itself renders exactly as before.
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.35, radius: 0.5, threshold: 1.1 }, vignette: 0.28 });
+
+// GPU timing of the two halves (disjoint-timer query when available, otherwise CPU submit time).
+const gl = renderer.getContext();
+const timerExt = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+let pendingQuery = null, gpuMs = 0;
+const frameTimes = [];
+let lastT = performance.now();
+const stats = ui("stats"), hud = ui("hud-stats");
+let frames = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = THREE.MathUtils.clamp((now - lastT) / 1000, 0, 0.1);
+  lastT = now;
+  if (state.anim) state.t += dt;
+  deformer.update(state.t);
+  controls.update();
+  let query = null;
+  if (timerExt && !pendingQuery) { query = pendingQuery = gl.createQuery(); gl.beginQuery(timerExt.TIME_ELAPSED_EXT, query); }
+  const t0 = performance.now();
+  post.render();
+  const cpuMs = performance.now() - t0;
+  if (query) {
+    gl.endQuery(timerExt.TIME_ELAPSED_EXT);
+    const poll = () => {
+      if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) { gpuMs = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6; gl.deleteQuery(query); pendingQuery = null; }
+      else setTimeout(poll, 4);
+    };
+    setTimeout(poll, 4);
+  }
+  frameTimes.push(dt * 1000); if (frameTimes.length > 60) frameTimes.shift();
+  if (++frames % 10 === 0) {
+    const avg = frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length;
+    const dist = camera.position.distanceTo(glintSets[1].mesh.position);
+    stats.textContent =
+      `frame ${avg.toFixed(1)} ms (${(1000 / avg).toFixed(0)} fps)  gpu ${timerExt ? gpuMs.toFixed(2) + " ms" : "n/a"}  submit ${cpuMs.toFixed(2)} ms\n` +
+      `glints: ${state.glint ? "glinty NDF" : "plain GGX"}  cam→panel ${dist.toFixed(2)} m\n` +
+      `  density P=${glintSets[1].uniforms.uGlintN0.value ** 2 | 0}/uv²  σ_μ=${glintSets[1].uniforms.uGlintMicro.value.toFixed(3)}\n` +
+      `wave: ${state.mode} · ${state.preset} · stretch ×${deformer.stretch(state.t).toFixed(1)} / ${state.maxStretch}\n` +
+      `  metric ${state.metric}  tris ${sheetGeo.index.count / 3}`;
+    hud.textContent = `左: 雪丘 · 中: 片状金属漆 · 右: 各向异性 Beckmann 宝石 (world-uv)  |  前方: ${state.preset} 表面, ${state.mode === "advect" ? "UV 平流基线 (纹理随形变拉伸)" : state.mode === "spectrum" ? "谱重缩放 (世界空间特征尺寸不变)" : "保各向同性 (方向自适应细分)"}`;
+  }
+}
+requestAnimationFrame(animate);
+
+autoResize(renderer, camera, post);
+
+window.__EXAMPLE__ = { THREE, renderer, scene, camera, controls, glintSets, sheet, sheetGeo, waveMats, state, post, get deformer() { return deformer; } };
+</script>
+</body>
+</html>

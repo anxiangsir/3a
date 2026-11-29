@@ -1,0 +1,910 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3a.js Example 03 — 2D PlayMaker FSM Encounter + CoachCanvas2D (3a/2d + 3a/coach)</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23FF4F00'/%3E%3C/svg%3E">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111113; color: #f4f4f6;
+    font-family: "Helvetica Neue", Helvetica, Inter, Arial, sans-serif; user-select: none;
+    display: flex; align-items: center; justify-content: center; }
+  canvas { width: 100%; height: 100%; object-fit: contain; display: block; background: #141417; }
+  .controls { position: fixed; left: 16px; top: 12px; font-size: 11px; color: #a1a1aa; background: rgba(17,17,19,0.84);
+    border: 1px solid rgba(255,255,255,0.16); padding: 6px 10px; pointer-events: none; }
+  .controls b { color: #ffffff; font-weight: 600; }
+  @media (max-width: 640px), (max-height: 440px) {
+    .controls { display: none; }
+  }
+</style>
+<script src="../build/3a.2d.kit.js"></script>
+<script src="../build/3a.2d.js"></script>
+<script src="../build/3a.coach2d.js"></script>
+</head>
+<body>
+<canvas id="stage" width="1440" height="810"></canvas>
+<div class="controls">
+  <b>← →</b> Move · <b>Z / Space</b> Jump · <b>X</b> Nail Slash · <b>C</b> Shade Dash (i-frames) · <b>G</b> Coach Lane · <b>R</b> Reset
+</div>
+
+<script>
+const { Fsm2D, Kit2D, Coach } = window.ThreeA;
+const canvas = document.getElementById("stage");
+const ctx = canvas.getContext("2d");
+const W = 1440, H = 810, FLOOR_Y = 630;
+
+// 1. Register custom game-space FSM actions onto ThreeA.Fsm2D (zero engine modification)
+const encounter = {
+  time: 0,
+  hero: { x: 420, y: FLOOR_Y, vx: 0, vy: 0, facing: 1, hp: 6, maxHp: 6, dashT: 0, invulnT: 0, slashT: 0, grounded: true },
+  boss: { x: 1020, y: FLOOR_Y, vx: 0, vy: 0, facing: -1, hp: 320, maxHp: 320, state: "Idle", telegraph: 0, activeHit: false, shockwaves: [] },
+  onBossAttack: null,
+};
+
+Fsm2D.action("BossFaceHero", {
+  enter(a) {
+    encounter.boss.facing = encounter.hero.x < encounter.boss.x ? -1 : 1;
+    encounter.boss.vx = 0;
+    encounter.boss.activeHit = false;
+    encounter.boss.state = a.state.name;
+    a.finish();
+  },
+});
+
+Fsm2D.action("BossChooseAttack", {
+  enter(a) {
+    encounter.boss.state = "Decide";
+    const ev = Math.random() < 0.52 ? "DO_LUNGE" : "DO_SLAM";
+    a.fsm.event(ev);
+    a.finish();
+  },
+});
+
+Fsm2D.action("BossTelegraph", {
+  enter(a) {
+    a.dur = a.p.duration || 0.65;
+    a.elapsed = 0;
+    encounter.boss.state = a.state.name;
+    encounter.boss.telegraph = 1;
+    encounter.onBossAttack?.(a.p.kind, a.dur);
+  },
+  update(a) {
+    a.elapsed += a.dt;
+    encounter.boss.telegraph = Math.max(0, 1 - a.elapsed / a.dur);
+    if (a.elapsed >= a.dur) {
+      encounter.boss.telegraph = 0;
+      a.event("STRIKE");
+      a.finish();
+    }
+  },
+});
+
+Fsm2D.action("BossLungeDash", {
+  enter(a) {
+    a.elapsed = 0;
+    encounter.boss.state = "LungeDash";
+    encounter.boss.vx = encounter.boss.facing * 1250;
+    encounter.boss.activeHit = true;
+  },
+  update(a) {
+    a.elapsed += a.dt;
+    if (a.elapsed >= 0.28) {
+      encounter.boss.vx = 0;
+      encounter.boss.activeHit = false;
+      a.event("DONE");
+      a.finish();
+    }
+  },
+});
+
+Fsm2D.action("BossJumpSlam", {
+  enter(a) {
+    a.phase = "rise";
+    a.t = 0;
+    encounter.boss.state = "JumpSlam";
+    encounter.boss.vy = -980;
+    encounter.boss.vx = (encounter.hero.x - encounter.boss.x) * 1.35;
+  },
+  update(a) {
+    a.t += a.dt;
+    if (a.phase === "rise" && a.t >= 0.36) {
+      a.phase = "drop";
+      encounter.boss.vx = 0;
+      encounter.boss.vy = 1650;
+      encounter.boss.activeHit = true;
+    }
+    if (a.phase === "drop" && encounter.boss.y >= FLOOR_Y) {
+      encounter.boss.y = FLOOR_Y;
+      encounter.boss.vy = 0;
+      encounter.boss.activeHit = false;
+      encounter.boss.shockwaves.push({ x: encounter.boss.x, dir: -1, r: 0 }, { x: encounter.boss.x, dir: 1, r: 0 });
+      a.event("LANDED");
+      a.finish();
+    }
+  },
+});
+
+Fsm2D.action("BossWait", {
+  enter(a) { a.t = 0; encounter.boss.state = a.state.name; },
+  update(a) {
+    a.t += a.dt;
+    if (a.t >= (a.p.seconds || 0.7)) {
+      a.event("NEXT");
+      a.finish();
+    }
+  },
+});
+
+// 2. Data-driven PlayMakerFSM Scene Graph executed by ThreeA.Fsm2D.create()
+const SCENE_DATA = {
+  objects: [
+    {
+      id: 1,
+      name: "IronWarden",
+      active: true,
+      position: [1020, FLOOR_Y, 0],
+      components: [
+        {
+          type: "PlayMakerFSM",
+          fsmName: "Control",
+          fsm: {
+            startState: "Idle",
+            states: [
+              { name: "Idle", actions: [{ type: "BossFaceHero" }, { type: "BossWait", params: { seconds: 0.75 } }], transitions: [{ event: "NEXT", to: "Decide" }] },
+              { name: "Decide", actions: [{ type: "BossFaceHero" }, { type: "BossChooseAttack" }], transitions: [{ event: "DO_LUNGE", to: "LungeWindup" }, { event: "DO_SLAM", to: "SlamWindup" }] },
+              { name: "LungeWindup", actions: [{ type: "BossFaceHero" }, { type: "BossTelegraph", params: { kind: "lunge", duration: 0.68 } }], transitions: [{ event: "STRIKE", to: "LungeDash" }] },
+              { name: "LungeDash", actions: [{ type: "BossLungeDash" }], transitions: [{ event: "DONE", to: "Recover" }] },
+              { name: "SlamWindup", actions: [{ type: "BossFaceHero" }, { type: "BossTelegraph", params: { kind: "slam", duration: 0.62 } }], transitions: [{ event: "STRIKE", to: "JumpSlam" }] },
+              { name: "JumpSlam", actions: [{ type: "BossJumpSlam" }], transitions: [{ event: "LANDED", to: "Recover" }] },
+              { name: "Recover", actions: [{ type: "BossWait", params: { seconds: 0.85 } }], transitions: [{ event: "NEXT", to: "Idle" }] },
+            ],
+          },
+        },
+      ],
+    },
+  ],
+};
+
+let rt = Fsm2D.create(SCENE_DATA, {});
+rt.load();
+
+// 3. Attach 3a.coach2d.js (CoachEngine + CoachCanvas2D)
+const coach = new Coach.CoachEngine({
+  now: () => encounter.time,
+  isPlaying: () => true,
+  playerHp: () => encounter.hero.hp,
+  targetHp: () => encounter.boss.hp,
+  enabled: true,
+  linkTime: true,
+  glyphs: { KeyZ: "Z", KeyX: "X", KeyC: "C", Space: "Space" },
+  actionKeys: new Set(["KeyZ", "KeyC", "Space"]),
+  createScript: () => ({ name: "Iron Warden", update() {} }),
+});
+const coachLane = new Coach.CoachCanvas2D(coach, {
+  ctx,
+  worldWidth: () => W,
+  worldHeight: () => H,
+  panel: { x: 286, y: 682, w: 868, h: 104 },
+});
+
+encounter.onBossAttack = (kind, windup) => {
+  const now = encounter.time;
+  if (kind === "lunge") {
+    const hitAt = now + windup + 0.06;
+    coach.announce({ key: "lunge", name: "Spear Lunge", intro: "Horizontal spear thrust — jump (Z) or shade-dash (C) as the spear flashes." });
+    coach.show({
+      kind: "lunge", title: "Spear Lunge", type: "dodge", counter: true,
+      steps: [{ key: ["KeyC", "KeyZ", "Space"], label: "Dash / Jump", at: hitAt - 0.05, early: hitAt - 0.22, late: hitAt + 0.06 }],
+      endsAt: hitAt + 0.35,
+    });
+  } else {
+    const landAt = now + windup + 0.52;
+    coach.announce({ key: "slam", name: "Crushing Plunge", intro: "Leaps overhead and sends floor shockwaves — jump over the shockwave on landing!" });
+    coach.show({
+      kind: "slam", title: "Crushing Plunge", type: "dodge", counter: true,
+      steps: [{ key: ["KeyZ", "Space"], label: "Jump Wave", at: landAt - 0.04, early: landAt - 0.22, late: landAt + 0.08 }],
+      endsAt: landAt + 0.40,
+    });
+  }
+};
+
+// 4. Input, Physics, SmoothDamp Camera & Rendering
+const held = new Set();
+let restartTimer = 0;
+function resetAll() {
+  clearTimeout(restartTimer);
+  encounter.time = 0;
+  Object.assign(encounter.hero, { x: 420, y: FLOOR_Y, vx: 0, vy: 0, facing: 1, hp: 6, dashT: 0, invulnT: 0, slashT: 0, grounded: true });
+  Object.assign(encounter.boss, { x: 1020, y: FLOOR_Y, vx: 0, vy: 0, facing: -1, hp: 320, state: "Idle", telegraph: 0, activeHit: false, shockwaves: [] });
+  rt = Fsm2D.create(SCENE_DATA, {});
+  rt.load();
+  coach.reset();
+  resetVisuals();
+  camX = 720;
+  camVel = 0;
+}
+
+function keyDown(code) {
+  held.add(code);
+  coach.onKey(code, true);
+  const h = encounter.hero;
+  if ((code === "KeyZ" || code === "Space") && h.grounded) { h.vy = -860; h.grounded = false; }
+  if (code === "KeyC" && h.dashT <= 0) { h.dashT = 0.18; h.invulnT = 0.26; h.vx = h.facing * 1080; }
+  if (code === "KeyX" && h.slashT <= 0) {
+    h.slashT = 0.18;
+    const reachX = h.x + h.facing * 92;
+    if (Math.abs(reachX - encounter.boss.x) < 95 && Math.abs((h.y - 44) - (encounter.boss.y - 68)) < 90) {
+      encounter.boss.hp = Math.max(0, encounter.boss.hp - 22);
+      // The auto-restart runs on wall-clock time: it is skipped while the debug bridge holds the simulation clock.
+      if (encounter.boss.hp <= 0) restartTimer = setTimeout(() => { if (!debug.paused) resetAll(); }, 700);
+    }
+  }
+  if (code === "KeyG") coach.toggle();
+  if (code === "KeyR") resetAll();
+}
+
+function keyUp(code) {
+  held.delete(code);
+  coach.onKey(code, false);
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.repeat) return;
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(e.code)) e.preventDefault();
+  keyDown(e.code);
+});
+window.addEventListener("keyup", (e) => keyUp(e.code));
+
+// 5. Presentation (visual only: reads gameplay state, never writes it back)
+// Static layers are painted once into offscreen canvases and blitted per frame. Every random draw here
+// comes from local seeded RNGs, so the boss FSM's Math.random() stream is never consumed by visuals;
+// animation time is the simulation clock (encounter.time), particle motion advances with the sim dt.
+// Kit2D.Camera2DFx / SpriteVfxPool2D and 3a.2d.particles.js are not used: the pool needs sprite frames,
+// the particle bundle needs extracted Shuriken data sets and draws from Math.random().
+const PAD = 180, FW = W + PAD * 2, FLOOR_TOP = FLOOR_Y - 20;
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const art = mulberry32(0x3a2d);
+let fxRand = mulberry32(0x5eed);
+function makeLayer(w, h, paint) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  paint(c.getContext("2d"), w, h);
+  return c;
+}
+function glowSprite(rgb) {
+  return makeLayer(64, 64, (g) => {
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, `rgba(${rgb},1)`);
+    gr.addColorStop(0.25, `rgba(${rgb},0.5)`);
+    gr.addColorStop(1, `rgba(${rgb},0)`);
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  });
+}
+const GLOW_WARM = glowSprite("255,140,60");
+const GLOW_COOL = glowSprite("185,220,250");
+const SHADOW = makeLayer(128, 32, (g) => {
+  g.translate(64, 16); g.scale(1, 0.25);
+  const gr = g.createRadialGradient(0, 0, 0, 0, 0, 64);
+  gr.addColorStop(0, "rgba(0,0,0,0.85)"); gr.addColorStop(0.6, "rgba(0,0,0,0.45)"); gr.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = gr; g.fillRect(-64, -64, 128, 128);
+});
+
+const SKY = makeLayer(W, H, (g) => {
+  const grad = g.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, "#05070c"); grad.addColorStop(0.45, "#101a26"); grad.addColorStop(0.76, "#1c2934"); grad.addColorStop(1, "#07080b");
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  const glow = g.createRadialGradient(W * 0.64, 140, 10, W * 0.64, 140, 560);
+  glow.addColorStop(0, "rgba(190,215,235,0.30)"); glow.addColorStop(0.35, "rgba(120,160,195,0.10)"); glow.addColorStop(1, "rgba(120,160,195,0)");
+  g.fillStyle = glow; g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = "lighter";
+  const ray = g.createLinearGradient(0, 0, 0, FLOOR_Y);
+  ray.addColorStop(0, "rgba(200,222,240,0.07)"); ray.addColorStop(1, "rgba(200,222,240,0)");
+  g.fillStyle = ray;
+  for (let i = 0; i < 5; i++) {
+    const x0 = W * 0.6 + i * 26, xb = x0 - 300 + i * 64, wb = 60 + art() * 60;
+    g.beginPath(); g.moveTo(x0 - 9, 0); g.lineTo(x0 + 9, 0); g.lineTo(xb + wb, FLOOR_Y); g.lineTo(xb, FLOOR_Y); g.closePath(); g.fill();
+  }
+});
+
+// Far cathedral arcade (parallax 0.2): pillars, round arches, faint clerestory windows, atmospheric fog.
+const FAR = makeLayer(FW, FLOOR_Y + 10, (g, w, h) => {
+  const spring = 250;
+  const cols = [];
+  for (let x = 30; x < w; x += 150 + art() * 50) cols.push([x, 44 + art() * 22]);
+  g.fillStyle = "#121a24";
+  for (let i = 0; i < cols.length; i++) {
+    const [x, cw] = cols[i];
+    g.fillRect(x, 0, cw, h);
+    g.fillRect(x - 6, spring - 8, cw + 12, 10);
+    g.fillRect(x - 8, h - 26, cw + 16, 26);
+    const next = cols[i + 1];
+    if (!next) continue;
+    const a = x + cw, b = next[0], r = (b - a) / 2;
+    g.beginPath(); g.moveTo(a, 0); g.lineTo(b, 0); g.lineTo(b, spring);
+    g.arc(a + r, spring, r, 0, Math.PI, true); g.closePath(); g.fill();
+  }
+  for (let i = 0; i + 1 < cols.length; i++) {
+    const mx = (cols[i][0] + cols[i][1] + cols[i + 1][0]) / 2;
+    g.fillStyle = "rgba(150,180,205,0.10)";
+    g.beginPath(); g.moveTo(mx - 9, 120); g.lineTo(mx - 9, 74); g.arc(mx, 74, 9, Math.PI, 0); g.lineTo(mx + 9, 120); g.closePath(); g.fill();
+    g.fillStyle = "rgba(150,185,210,0.10)";
+    g.fillRect(cols[i][0] + cols[i][1] - 3, 0, 3, h);
+  }
+  g.globalCompositeOperation = "source-atop";
+  const fog = g.createLinearGradient(0, 0, 0, h);
+  fog.addColorStop(0, "rgba(80,105,125,0.04)"); fog.addColorStop(0.5, "rgba(80,105,125,0.14)"); fog.addColorStop(1, "rgba(95,120,140,0.5)");
+  g.fillStyle = fog; g.fillRect(0, 0, w, h);
+});
+
+// Mid-ground ruins (parallax 0.55): broken fluted columns with rim light, a shattered arch, chains, rubble.
+const MID = makeLayer(FW, FLOOR_Y + 10, (g, w, h) => {
+  const base = "#0a0e14";
+  g.strokeStyle = "#0e141b"; g.lineWidth = 3; g.setLineDash([7, 4]);
+  for (let i = 0; i < 8; i++) {
+    const x = art() * w, len = 90 + art() * 220;
+    g.beginPath(); g.moveTo(x, 0); g.lineTo(x, len); g.stroke();
+    g.fillStyle = base; g.fillRect(x - 6, len, 12, 12);
+  }
+  g.setLineDash([]);
+  const ax = w * 0.4, ay = 330, ar = 230;
+  g.strokeStyle = base; g.lineWidth = 30;
+  g.beginPath(); g.arc(ax, ay, ar, Math.PI * 1.0, Math.PI * 1.6); g.stroke();
+  g.fillStyle = base; g.fillRect(ax - ar - 20, ay, 40, h - ay);
+  let x = 40 + art() * 80;
+  while (x < w - 40) {
+    const cw = 52 + art() * 26, top = h - (170 + art() * 300);
+    g.fillStyle = base;
+    g.beginPath(); g.moveTo(x, h); g.lineTo(x, top + 12);
+    for (let s = 0; s <= 4; s++) g.lineTo(x + (cw * s) / 4, top + (s % 2 ? 6 + art() * 22 : art() * 8));
+    g.lineTo(x + cw, h); g.closePath(); g.fill();
+    g.fillRect(x - 10, h - 34, cw + 20, 34);
+    const rim = g.createLinearGradient(x + cw - 9, 0, x + cw, 0);
+    rim.addColorStop(0, "rgba(140,180,210,0)"); rim.addColorStop(1, "rgba(140,180,210,0.24)");
+    g.fillStyle = rim; g.fillRect(x + cw - 9, top + 22, 9, h - top - 56);
+    g.strokeStyle = "rgba(0,0,0,0.4)"; g.lineWidth = 2;
+    for (let k = 1; k < 4; k++) { g.beginPath(); g.moveTo(x + (cw * k) / 4, top + 28); g.lineTo(x + (cw * k) / 4, h - 36); g.stroke(); }
+    x += cw + 170 + art() * 230;
+  }
+  g.fillStyle = base;
+  for (let i = 0; i < 28; i++) {
+    const rr = 8 + art() * 26;
+    g.beginPath(); g.ellipse(art() * w, h, rr * 1.6, rr, 0, Math.PI, 0); g.fill();
+  }
+  g.globalCompositeOperation = "source-atop";
+  const fog = g.createLinearGradient(0, 0, 0, h);
+  fog.addColorStop(0, "rgba(60,85,105,0)"); fog.addColorStop(0.6, "rgba(60,85,105,0.06)"); fog.addColorStop(1, "rgba(70,95,115,0.3)");
+  g.fillStyle = fog; g.fillRect(0, 0, w, h);
+});
+
+const FOG = makeLayer(FW, 240, (g, w) => {
+  for (let i = 0; i < 46; i++) {
+    const x = art() * w, y = 80 + art() * 110, rx = 120 + art() * 220, ry = 24 + art() * 40;
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+    gr.addColorStop(0, "rgba(150,175,195,0.09)"); gr.addColorStop(1, "rgba(150,175,195,0)");
+    g.save(); g.translate(x, y); g.scale(1, ry / rx);
+    g.fillStyle = gr; g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.fill();
+    g.restore();
+  }
+});
+
+// Stone floor (world space): slabs growing toward the viewer, cracks, lit lip, moss, darkening under the coach lane.
+const FLOOR = makeLayer(FW, H - FLOOR_TOP, (g, w, h) => {
+  const lip = FLOOR_Y - FLOOR_TOP;
+  const base = g.createLinearGradient(0, lip, 0, h);
+  base.addColorStop(0, "#28313c"); base.addColorStop(0.35, "#161c24"); base.addColorStop(1, "#08090c");
+  g.fillStyle = base; g.fillRect(0, lip, w, h - lip);
+  const rows = [10, 18, 28, 42, 64];
+  let y = lip + 6;
+  for (let r = 0; r < rows.length && y < h; r++) {
+    const rh = rows[r], bw = 64 + r * 34;
+    for (let x = -art() * bw; x < w; x += bw) {
+      const v = art();
+      g.fillStyle = v < 0.5 ? `rgba(0,0,0,${0.08 + v * 0.25})` : `rgba(160,185,205,${(v - 0.5) * 0.09})`;
+      g.fillRect(x + 1, y + 1, bw - 2, rh - 2);
+      g.fillStyle = "rgba(190,210,225,0.06)"; g.fillRect(x + 2, y + 1, bw - 4, 1);
+      g.fillStyle = "rgba(0,0,0,0.5)"; g.fillRect(x, y, 2, rh);
+      if (art() < 0.22) {
+        g.strokeStyle = "rgba(0,0,0,0.45)"; g.lineWidth = 1;
+        g.beginPath(); let cx = x + art() * bw, cy = y + 2; g.moveTo(cx, cy);
+        while (cy < y + rh - 2) { cx += (art() - 0.5) * 12; cy += 3 + art() * 6; g.lineTo(cx, Math.min(cy, y + rh - 2)); }
+        g.stroke();
+      }
+    }
+    g.fillStyle = "rgba(0,0,0,0.55)"; g.fillRect(0, y + rh - 1, w, 2);
+    y += rh;
+  }
+  g.fillStyle = "#3a4654"; g.fillRect(0, lip, w, 6);
+  g.fillStyle = "rgba(200,225,240,0.6)"; g.fillRect(0, lip, w, 1.5);
+  g.fillStyle = "rgba(0,0,0,0.6)"; g.fillRect(0, lip + 6, w, 3);
+  for (let c = 0; c < 46; c++) {
+    const cx = art() * w, n = 3 + Math.floor(art() * 7);
+    for (let i = 0; i < n; i++) {
+      const gx = cx + (art() - 0.5) * 26, gh = 3 + art() * 13;
+      g.strokeStyle = art() < 0.5 ? "#1f3a33" : "#2c4f43"; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(gx, lip + 1);
+      g.quadraticCurveTo(gx + (art() - 0.5) * 6, lip - gh * 0.6, gx + (art() - 0.5) * 9, lip - gh); g.stroke();
+    }
+  }
+  const dark = g.createLinearGradient(0, lip, 0, h);
+  dark.addColorStop(0, "rgba(0,0,0,0)"); dark.addColorStop(1, "rgba(0,0,0,0.6)");
+  g.fillStyle = dark; g.fillRect(0, lip + 6, w, h);
+});
+
+const VIGNETTE = makeLayer(W, H, (g) => {
+  const gr = g.createRadialGradient(W / 2, H * 0.45, H * 0.35, W / 2, H * 0.45, H * 0.98);
+  gr.addColorStop(0, "rgba(0,0,0,0)"); gr.addColorStop(1, "rgba(0,0,0,0.72)");
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+});
+const HURT = makeLayer(W, H, (g) => {
+  const gr = g.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, H * 0.9);
+  gr.addColorStop(0, "rgba(190,20,20,0)"); gr.addColorStop(1, "rgba(190,20,20,0.85)");
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+});
+
+const MOTES = Array.from({ length: 64 }, () => ({
+  x: art() * W, y: 70 + art() * (FLOOR_Y - 60), vx: 5 + art() * 16, amp: 8 + art() * 22, f: 0.3 + art() * 0.7,
+  ph: art() * 6.283, s: 3 + art() * 7, a: 0.25 + art() * 0.5, warm: art() < 0.22, front: art() < 0.3,
+}));
+
+// Gradients in character-local coordinates (characters are drawn after translate/scale), built once.
+function lin(x0, y0, x1, y1, stops) {
+  const gr = ctx.createLinearGradient(x0, y0, x1, y1);
+  stops.forEach((c, i) => gr.addColorStop(i / (stops.length - 1), c));
+  return gr;
+}
+const KN_CLOAK = lin(-14, -46, 14, -8, ["#3a4152", "#1a1e28", "#0e1016"]);
+const KN_CAPE = lin(0, -46, -30, 0, ["#1e2230", "#0b0d12"]);
+const KN_MASK = ctx.createRadialGradient(6, -67, 2, 2, -61, 18);
+KN_MASK.addColorStop(0, "#ffffff"); KN_MASK.addColorStop(0.6, "#e6eaf1"); KN_MASK.addColorStop(1, "#a9b2c1");
+const SLASH_G = ctx.createRadialGradient(18, -54, 44, 18, -54, 78);
+SLASH_G.addColorStop(0, "rgba(255,110,30,0)"); SLASH_G.addColorStop(0.5, "rgba(255,140,60,0.55)");
+SLASH_G.addColorStop(0.88, "rgba(255,244,228,0.95)"); SLASH_G.addColorStop(1, "rgba(255,255,255,0)");
+const BOSS_IRON = lin(-44, -124, 44, -56, ["#7b8494", "#4a515e", "#22262e"]);
+const BOSS_DARK = lin(0, -60, 0, 0, ["#3a404c", "#15181d"]);
+const BOSS_CAPE = lin(-30, -120, -60, 0, ["#3e1c20", "#120a0c"]);
+const BOSS_PLATE = lin(0, -136, 0, -102, ["#949dad", "#2a2f38"]);
+const BOSS_HELM = lin(-18, -166, 22, -122, ["#8e97a7", "#454c58", "#22262d"]);
+const WAVE_G = lin(0, FLOOR_Y - 52, 0, FLOOR_Y, ["rgba(255,79,0,0)", "rgba(255,100,20,0.9)", "#ffe6b0"]);
+const BAR_G = lin(W - 340, 0, W - 24, 0, ["#ff9a3c", "#ff4f00", "#c2261a"]);
+
+const vis = { parts: [], trail: [], shake: 0, bossFlash: 0, hurt: 0, bossHpLag: 320, prevBossHp: 320, prevInvuln: 0, prevDash: 0, prevGrounded: true, prevWaves: 0, stepAcc: 0 };
+function resetVisuals() {
+  fxRand = mulberry32(0x5eed);
+  vis.parts.length = 0; vis.trail.length = 0;
+  vis.shake = vis.bossFlash = vis.hurt = vis.stepAcc = vis.prevInvuln = vis.prevDash = vis.prevWaves = 0;
+  vis.bossHpLag = vis.prevBossHp = encounter.boss.hp;
+  vis.prevGrounded = true;
+}
+function emit(kind, x, y, vx, vy, life, s, c) {
+  if (vis.parts.length < 420) vis.parts.push({ kind, x, y, vx, vy, life, max: life, s, c });
+}
+function sparks(x, y, dir, n, c) {
+  for (let i = 0; i < n; i++) {
+    const a = (fxRand() - 0.5) * 1.6, sp = 260 + fxRand() * 540;
+    emit(0, x, y, Math.cos(a) * sp * dir, Math.sin(a) * sp - 140, 0.2 + fxRand() * 0.25, 1.2 + fxRand() * 1.8, i % 3 ? c : "#ffffff");
+  }
+}
+function dust(x, y, n, spread, lift) {
+  for (let i = 0; i < n; i++) emit(1, x + (fxRand() - 0.5) * 24, y - fxRand() * 6, (fxRand() - 0.5) * spread, -fxRand() * lift, 0.45 + fxRand() * 0.45, 5 + fxRand() * 9, null);
+}
+function ember(x, y) {
+  emit(2, x + (fxRand() - 0.5) * 24, y - fxRand() * 20, (fxRand() - 0.5) * 60, -60 - fxRand() * 140, 0.5 + fxRand() * 0.6, 4 + fxRand() * 5, null);
+}
+
+function updateVisuals(dt) {
+  const h = encounter.hero, b = encounter.boss;
+  if (b.hp < vis.prevBossHp) {
+    sparks(b.x - h.facing * 34, b.y - 72, h.facing, 16, "#ffcf8a");
+    vis.bossFlash = 1;
+    vis.shake = Math.max(vis.shake, 7);
+  } else if (b.hp > vis.prevBossHp) vis.bossHpLag = b.hp;
+  vis.prevBossHp = b.hp;
+  vis.bossHpLag = Math.max(b.hp, vis.bossHpLag - dt * (vis.bossFlash > 0 ? 0 : 70));
+  if (h.invulnT > vis.prevInvuln + 0.5) {
+    sparks(h.x, h.y - 40, h.x < b.x ? -1 : 1, 18, "#ff5a4a");
+    vis.hurt = 1;
+    vis.shake = Math.max(vis.shake, 12);
+  }
+  vis.prevInvuln = h.invulnT;
+  if (h.dashT > vis.prevDash + 0.1) dust(h.x - h.facing * 16, FLOOR_Y, h.grounded ? 8 : 0, 180, 50);
+  vis.prevDash = h.dashT;
+  if (h.dashT > 0) vis.trail.push({ x: h.x, y: h.y, f: h.facing, a: 0.45 });
+  if (h.grounded && !vis.prevGrounded) dust(h.x, FLOOR_Y, 10, 220, 40);
+  vis.prevGrounded = h.grounded;
+  if (h.grounded && h.vx !== 0 && h.dashT <= 0 && (vis.stepAcc += dt) > 0.14) {
+    vis.stepAcc = 0;
+    dust(h.x - h.facing * 10, FLOOR_Y, 2, 60, 24);
+  }
+  if (b.shockwaves.length > vis.prevWaves) {
+    dust(b.x - 40, FLOOR_Y, 14, 420, 90);
+    dust(b.x + 40, FLOOR_Y, 14, 420, 90);
+    for (let i = 0; i < 10; i++) ember(b.x + (fxRand() - 0.5) * 80, FLOOR_Y);
+    vis.shake = Math.max(vis.shake, 14);
+  }
+  vis.prevWaves = b.shockwaves.length;
+  for (const sw of b.shockwaves) if (fxRand() < 0.7) ember(sw.x + sw.dir * sw.r, FLOOR_Y - 8);
+  if (Math.abs(b.vx) > 600 && b.y >= FLOOR_Y) dust(b.x - b.facing * 30, FLOOR_Y, 1, 120, 30);
+
+  const k = Math.exp(-dt * 10);
+  vis.shake *= k;
+  vis.bossFlash = Math.max(0, vis.bossFlash - dt * 7);
+  vis.hurt = Math.max(0, vis.hurt - dt * 2.4);
+  for (let i = vis.trail.length - 1; i >= 0; i--) if ((vis.trail[i].a -= dt * 2.6) <= 0) vis.trail.splice(i, 1);
+  const parts = vis.parts;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if ((p.life -= dt) <= 0) { parts[i] = parts[parts.length - 1]; parts.pop(); continue; }
+    if (p.kind === 0) { p.vy += 1500 * dt; p.vx *= Math.exp(-dt * 3); }
+    else if (p.kind === 1) { const d = Math.exp(-dt * 5); p.vx *= d; p.vy *= d; }
+    else { p.vx *= Math.exp(-dt * 1.5); p.vy -= 30 * dt; }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.kind === 0 && p.y > FLOOR_Y) { p.y = FLOOR_Y; p.vy *= -0.35; }
+  }
+}
+
+function drawKnight(x, y, facing, t, vx, grounded, slashT, ghost) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(facing, 1);
+  const run = grounded && vx !== 0 ? Math.sin(t * 20) : 0;
+  const bob = -Math.abs(run) * 2;
+  const sway = Math.min(1, Math.abs(vx) / 430) * 12 + Math.sin(t * 3) * 2 + (grounded ? 0 : 7);
+  ctx.fillStyle = ghost || "#0b0d12";
+  ctx.fillRect(-9 + run * 3, -11, 6, 11); ctx.fillRect(3 - run * 3, -11, 6, 11);
+  ctx.fillStyle = ghost || KN_CAPE;
+  ctx.beginPath(); ctx.moveTo(-6, -46 + bob);
+  ctx.bezierCurveTo(-20 - sway * 0.3, -40, -26 - sway, -18, -31 - sway, -4 + bob);
+  ctx.lineTo(-23 - sway, -10); ctx.lineTo(-17 - sway * 0.8, -2); ctx.lineTo(-10, -9); ctx.lineTo(-4, -3); ctx.lineTo(4, -12);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = ghost || KN_CLOAK;
+  ctx.beginPath(); ctx.moveTo(-12, -46 + bob); ctx.quadraticCurveTo(-17, -20, -13, -8);
+  ctx.lineTo(13, -8); ctx.quadraticCurveTo(17, -22, 11, -46 + bob); ctx.closePath(); ctx.fill();
+  if (!ghost) { ctx.strokeStyle = "rgba(150,190,230,0.45)"; ctx.lineWidth = 1.2; ctx.stroke(); }
+  if (!ghost) {
+    ctx.strokeStyle = "#cfd8e4"; ctx.lineWidth = 3; ctx.lineCap = "round";
+    ctx.beginPath();
+    if (slashT > 0) { ctx.moveTo(10, -50 + bob); ctx.lineTo(62, -56 + bob); }
+    else { ctx.moveTo(6, -30 + bob); ctx.lineTo(34, -8 + bob); }
+    ctx.stroke(); ctx.lineCap = "butt";
+  }
+  ctx.fillStyle = ghost || KN_MASK;
+  ctx.beginPath();
+  ctx.moveTo(-7, -71 + bob); ctx.quadraticCurveTo(-16, -80 + bob, -12, -95 + bob); ctx.quadraticCurveTo(-8, -82 + bob, -1, -75 + bob);
+  ctx.moveTo(6, -75 + bob); ctx.quadraticCurveTo(15, -82 + bob, 14, -96 + bob); ctx.quadraticCurveTo(19, -80 + bob, 12, -71 + bob);
+  ctx.moveTo(16, -61 + bob); ctx.ellipse(2, -61 + bob, 14, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (!ghost) {
+    ctx.fillStyle = "#06070a";
+    ctx.beginPath(); ctx.ellipse(-1, -60 + bob, 3.2, 5.6, 0, 0, Math.PI * 2); ctx.ellipse(8, -60 + bob, 3.2, 5.6, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  if (slashT > 0 && !ghost) {
+    const p = 1 - slashT / 0.18, a0 = -1.35, a1 = 1.05;
+    const head = a0 + (a1 - a0) * Math.min(1, p * 1.7), tail = a0 + (a1 - a0) * Math.max(0, p * 1.7 - 0.7);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = SLASH_G;
+    const mid = (head + tail) / 2, ih = Math.max(mid, head - 0.3), it = Math.min(mid, tail + 0.3);
+    ctx.beginPath(); ctx.arc(18, -54, 80, tail, head); ctx.arc(18, -54, 56, ih, it, true); ctx.closePath(); ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+  }
+  ctx.restore();
+}
+
+function bossBodyPath(c) {
+  ctx.moveTo(-44, -124 + c); ctx.lineTo(44, -124 + c); ctx.lineTo(34, -56 + c); ctx.lineTo(-34, -56 + c); ctx.closePath();
+  ctx.moveTo(-20, -122 + c); ctx.ellipse(-42, -118 + c, 22, 15, 0, 0, Math.PI * 2);
+  ctx.moveTo(62, -118 + c); ctx.ellipse(40, -118 + c, 22, 15, 0, 0, Math.PI * 2);
+  ctx.moveTo(-18, -122 + c); ctx.lineTo(-18, -140 + c); ctx.quadraticCurveTo(-18, -162 + c, 2, -164 + c);
+  ctx.quadraticCurveTo(22, -162 + c, 22, -140 + c); ctx.lineTo(20, -122 + c); ctx.closePath();
+}
+
+function drawBoss(b, t, flash) {
+  const tg = b.telegraph, hot = b.activeHit, c = tg * 6;
+  ctx.save(); ctx.translate(b.x, b.y); ctx.scale(b.facing, 1);
+  if (tg > 0 || hot) {
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = hot ? 0.85 : 0.3 + 0.5 * tg * (0.6 + 0.4 * Math.sin(t * 30));
+    ctx.drawImage(GLOW_WARM, -170, -250, 340, 300);
+    ctx.drawImage(GLOW_WARM, -110, -26, 220, 44);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  }
+  const capeSway = Math.sin(t * 2.4) * 4 + Math.min(18, Math.abs(b.vx) * 0.02) + (b.vy < 0 ? 8 : 0);
+  ctx.fillStyle = BOSS_CAPE;
+  ctx.beginPath(); ctx.moveTo(-34, -120 + c);
+  ctx.bezierCurveTo(-56, -90, -60 - capeSway, -40, -66 - capeSway, -6);
+  ctx.lineTo(-54 - capeSway * 0.8, -16); ctx.lineTo(-46 - capeSway * 0.5, -2); ctx.lineTo(-36, -14); ctx.lineTo(-28, -3);
+  ctx.lineTo(-20, -60); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = BOSS_DARK;
+  ctx.fillRect(-32, -50, 22, 42); ctx.fillRect(10, -50, 22, 42);
+  ctx.fillRect(-36, -9, 30, 9); ctx.fillRect(6, -9, 34, 9);
+  ctx.fillStyle = "rgba(170,190,210,0.25)"; ctx.fillRect(-36, -9, 30, 1.5); ctx.fillRect(6, -9, 34, 1.5);
+  ctx.fillStyle = "#1d2128";
+  ctx.beginPath(); ctx.moveTo(-40, -60 + c); ctx.lineTo(40, -60 + c); ctx.lineTo(46, -38); ctx.lineTo(-46, -38); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = BOSS_IRON;
+  ctx.beginPath(); ctx.moveTo(-44, -124 + c); ctx.lineTo(44, -124 + c); ctx.lineTo(34, -56 + c); ctx.lineTo(-34, -56 + c); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(0,0,0,0.45)"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (const py of [-104, -86, -70]) { const in_ = (py + 124) * 0.147; ctx.moveTo(-44 + in_, py + c); ctx.lineTo(44 - in_, py + c); }
+  ctx.stroke();
+  ctx.fillStyle = "rgba(210,220,235,0.55)";
+  for (const [rx, ry] of [[-30, -116], [30, -116], [-26, -96], [26, -96], [-22, -78], [22, -78]]) { ctx.beginPath(); ctx.arc(rx, ry + c, 1.8, 0, Math.PI * 2); ctx.fill(); }
+  const core = hot ? 1 : 0.35 + tg * 0.6;
+  ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = core;
+  ctx.drawImage(GLOW_WARM, -14, -112 + c, 28, 28);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = BOSS_PLATE;
+  ctx.beginPath(); ctx.ellipse(-42, -118 + c, 22, 15, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(40, -118 + c, 22, 15, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = BOSS_HELM;
+  ctx.beginPath(); ctx.moveTo(-18, -122 + c); ctx.lineTo(-18, -140 + c); ctx.quadraticCurveTo(-18, -162 + c, 2, -164 + c);
+  ctx.quadraticCurveTo(22, -162 + c, 22, -140 + c); ctx.lineTo(20, -122 + c); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#2a2f37";
+  ctx.beginPath(); ctx.moveTo(-4, -162 + c); ctx.lineTo(-20, -186 + c); ctx.lineTo(8, -164 + c); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = hot || tg > 0 ? "#ff7a2a" : "#ffb347";
+  ctx.fillRect(2, -147 + c, 18, 4);
+  ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = hot ? 1 : 0.45 + tg * 0.55;
+  ctx.drawImage(GLOW_WARM, -8, -167 + c, 40, 40);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  if (flash > 0) {
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = `rgba(255,236,214,${flash * 0.75})`;
+    ctx.beginPath(); bossBodyPath(c); ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+  }
+  let ang = 0, push = 0;
+  if (b.state === "LungeWindup") push = -(1 - tg) * 26;
+  else if (b.state === "LungeDash") push = 34;
+  else if (b.state === "SlamWindup") ang = -1.0 * (1 - tg);
+  else if (b.state === "JumpSlam") ang = b.vy < 0 ? -1.1 : 1.2;
+  ctx.translate(22, -84 + c); ctx.rotate(ang); ctx.translate(push, 0);
+  ctx.fillStyle = hot ? "#ff7a2a" : "#2f343e";
+  ctx.fillRect(-40, -3, 124, 6);
+  ctx.fillStyle = hot ? "#fff1dc" : tg > 0 ? `rgb(255,${Math.round(200 - 110 * tg)},${Math.round(160 - 140 * tg)})` : "#c5ccd6";
+  ctx.beginPath(); ctx.moveTo(84, -9); ctx.lineTo(116, 0); ctx.lineTo(84, 9); ctx.lineTo(90, 0); ctx.closePath(); ctx.fill();
+  if (hot || tg > 0) {
+    ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = hot ? 1 : tg;
+    ctx.drawImage(GLOW_WARM, 70, -26, 60, 52);
+    if (hot) ctx.drawImage(GLOW_WARM, -60, -14, 190, 28);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  }
+  ctx.restore();
+}
+
+function drawShadow(x, height, rx) {
+  const k = Math.max(0.25, 1 - height / 260);
+  ctx.globalAlpha = 0.75 * k;
+  ctx.drawImage(SHADOW, x - rx * k, FLOOR_Y - 7 * k + 2, rx * 2 * k, 14 * k);
+  ctx.globalAlpha = 1;
+}
+
+function drawMotes(t, par, front) {
+  ctx.globalCompositeOperation = "lighter";
+  const span = W + 40;
+  for (const m of MOTES) {
+    if (m.front !== front) continue;
+    const x = ((((m.x + t * m.vx + par * (front ? 1.2 : 0.4)) % span) + span) % span) - 20;
+    const y = m.y + Math.sin(t * m.f + m.ph) * m.amp;
+    ctx.globalAlpha = m.a * (0.55 + 0.45 * Math.sin(t * 2.1 + m.ph * 3));
+    ctx.drawImage(m.warm ? GLOW_WARM : GLOW_COOL, x - m.s, y - m.s, m.s * 2, m.s * 2);
+  }
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+}
+
+function drawMaskPip(cx, cy, full) {
+  ctx.beginPath();
+  ctx.moveTo(cx - 4, cy - 5); ctx.lineTo(cx - 7, cy - 12); ctx.lineTo(cx - 1, cy - 7);
+  ctx.moveTo(cx + 4, cy - 5); ctx.lineTo(cx + 7, cy - 12); ctx.lineTo(cx + 1, cy - 7);
+  ctx.moveTo(cx + 7, cy + 1); ctx.ellipse(cx, cy + 1, 7, 8, 0, 0, Math.PI * 2);
+  if (full) {
+    ctx.fillStyle = "#eef1f6"; ctx.fill();
+    ctx.fillStyle = "#0b0d12";
+    ctx.beginPath(); ctx.ellipse(cx - 2.6, cy + 1, 1.6, 2.7, 0, 0, Math.PI * 2); ctx.ellipse(cx + 2.6, cy + 1, 1.6, 2.7, 0, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.fill();
+    ctx.strokeStyle = "rgba(230,236,245,0.3)"; ctx.lineWidth = 1; ctx.stroke();
+  }
+}
+
+function renderScene() {
+  const t = encounter.time, h = encounter.hero, b = encounter.boss;
+  const par = (W * 0.5 - camX) * 0.25;
+  const sx = vis.shake * Math.sin(t * 91.7), sy = vis.shake * 0.6 * Math.cos(t * 77.3);
+
+  ctx.drawImage(SKY, 0, 0);
+  ctx.drawImage(FAR, -PAD + par * 0.2 + sx * 0.2, 0);
+  ctx.drawImage(MID, -PAD + par * 0.55 + sx * 0.5, sy * 0.5);
+  const fo = ((((t * 14 - par * 0.7) % FW) + FW) % FW);
+  ctx.drawImage(FOG, -fo, FLOOR_Y - 250); ctx.drawImage(FOG, FW - fo, FLOOR_Y - 250);
+  drawMotes(t, par, false);
+
+  ctx.save();
+  ctx.translate(par + sx, sy);
+  ctx.drawImage(FLOOR, -PAD, FLOOR_TOP);
+  drawShadow(b.x, FLOOR_Y - b.y, 72);
+  drawShadow(h.x, FLOOR_Y - h.y, 30);
+
+  for (const sw of b.shockwaves) {
+    const wx = sw.x + sw.dir * sw.r;
+    ctx.globalCompositeOperation = "lighter";
+    ctx.drawImage(GLOW_WARM, wx - 70, FLOOR_Y - 90, 140, 120);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = WAVE_G;
+    ctx.beginPath(); ctx.moveTo(wx - 18, FLOOR_Y);
+    for (let k = 0; k <= 4; k++) {
+      const fh = (34 + 12 * Math.sin(t * 40 + k * 1.7 + sw.r * 0.05)) * (k % 2 ? 1 : 0.62);
+      ctx.lineTo(wx - 16 + k * 8 - sw.dir * fh * 0.18, FLOOR_Y - fh);
+    }
+    ctx.lineTo(wx + 18, FLOOR_Y); ctx.closePath(); ctx.fill();
+  }
+
+  drawBoss(b, t, vis.bossFlash);
+  for (const g of vis.trail) {
+    ctx.globalAlpha = g.a;
+    drawKnight(g.x, g.y, g.f, t, 0, true, 0, "#7fc4ff");
+  }
+  ctx.globalAlpha = h.invulnT > 0 ? 0.55 : 1;
+  drawKnight(h.x, h.y, h.facing, t, h.vx, h.grounded, h.slashT, null);
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = "#8b98a6";
+  for (const p of vis.parts) {
+    if (p.kind !== 1) continue;
+    const k = p.life / p.max;
+    ctx.globalAlpha = k * 0.3;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.s * (1.6 - k), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = "lighter";
+  for (const p of vis.parts) {
+    const k = p.life / p.max;
+    ctx.globalAlpha = k;
+    if (p.kind === 0) {
+      ctx.strokeStyle = p.c; ctx.lineWidth = p.s;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025); ctx.stroke();
+    } else if (p.kind === 2) ctx.drawImage(GLOW_WARM, p.x - p.s, p.y - p.s, p.s * 2, p.s * 2);
+  }
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+  ctx.restore();
+
+  ctx.globalAlpha = 0.3;
+  ctx.drawImage(FOG, -((fo * 1.6) % FW), FLOOR_Y - 150); ctx.drawImage(FOG, FW - ((fo * 1.6) % FW), FLOOR_Y - 150);
+  ctx.globalAlpha = 1;
+  drawMotes(t, par, true);
+  ctx.drawImage(VIGNETTE, 0, 0);
+  if (vis.hurt > 0) { ctx.globalAlpha = vis.hurt * 0.35; ctx.drawImage(HURT, 0, 0); ctx.globalAlpha = 1; }
+
+  // Top HP masks & boss bar
+  ctx.save();
+  for (let i = 0; i < h.maxHp; i++) drawMaskPip(32 + i * 24, 62, i < h.hp);
+  const bx = W - 340, by = 56, bw = 316;
+  ctx.fillStyle = "rgba(6,8,12,0.75)"; ctx.fillRect(bx - 4, by - 4, bw + 8, 16);
+  ctx.strokeStyle = "rgba(200,215,230,0.35)"; ctx.lineWidth = 1; ctx.strokeRect(bx - 4.5, by - 4.5, bw + 9, 17);
+  ctx.fillStyle = "rgba(255,255,255,0.10)"; ctx.fillRect(bx, by, bw, 8);
+  ctx.fillStyle = "rgba(255,230,200,0.75)"; ctx.fillRect(bx, by, bw * (vis.bossHpLag / b.maxHp), 8);
+  ctx.fillStyle = BAR_G; ctx.fillRect(bx, by, bw * (b.hp / b.maxHp), 8);
+  ctx.font = "600 12px Georgia, 'Times New Roman', serif";
+  ctx.textAlign = "right"; ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#d8dee8"; ctx.fillText("IRON  WARDEN", bx + bw, by - 10);
+  ctx.restore();
+}
+
+let camX = 720, camVel = 0, frame = 0;
+
+// One fixed simulation + render frame, shared by the realtime loop and the debug bridge's scripted stepping.
+function stepFrame(rawDt) {
+  const dt = rawDt * coach.timeScale(rawDt);
+  encounter.time += dt;
+
+  // Step Fsm2D runtime
+  rt.update(dt);
+
+  // Hero physics
+  const h = encounter.hero, b = encounter.boss;
+  h.dashT = Math.max(0, h.dashT - dt);
+  h.invulnT = Math.max(0, h.invulnT - dt);
+  h.slashT = Math.max(0, h.slashT - dt);
+  if (h.dashT <= 0) {
+    const dir = (held.has("ArrowRight") ? 1 : 0) - (held.has("ArrowLeft") ? 1 : 0);
+    if (dir) h.facing = dir;
+    h.vx = dir * 430;
+    h.vy += 2200 * dt;
+  } else h.vy = 0;
+  h.x = Math.max(120, Math.min(W - 120, h.x + h.vx * dt));
+  h.y += h.vy * dt;
+  if (h.y >= FLOOR_Y) { h.y = FLOOR_Y; h.vy = 0; h.grounded = true; }
+
+  // Boss kinematics & shockwaves
+  b.x = Math.max(160, Math.min(W - 160, b.x + b.vx * dt));
+  b.y = Math.min(FLOOR_Y, b.y + b.vy * dt);
+  if (b.activeHit && h.invulnT <= 0 && Math.abs(h.x - b.x) < 76 && Math.abs(h.y - b.y) < 92) {
+    h.hp = Math.max(1, h.hp - 1);
+    h.invulnT = 0.75;
+  }
+  for (let i = b.shockwaves.length - 1; i >= 0; i--) {
+    const sw = b.shockwaves[i];
+    sw.r += 760 * dt;
+    const wx = sw.x + sw.dir * sw.r;
+    if (h.invulnT <= 0 && Math.abs(h.x - wx) < 26 && h.y > FLOOR_Y - 46) {
+      h.hp = Math.max(1, h.hp - 1);
+      h.invulnT = 0.75;
+    }
+    if (wx < 60 || wx > W - 60) b.shockwaves.splice(i, 1);
+  }
+
+  coach.update(dt, rawDt);
+  [camX, camVel] = Kit2D.smoothDamp(camX, (h.x + b.x) * 0.5, camVel, 0.18, rawDt);
+
+  // Render layered 2D scene + CoachCanvas2D lane
+  updateVisuals(dt);
+  renderScene();
+
+  coachLane.draw();
+
+  if (++frame % 4 === 0 && window.parent !== window) {
+    const lastGrade = coach.history[coach.history.length - 1]?.grade || "—";
+    window.parent.postMessage({
+      type: "3a:telemetry",
+      example: "boss-2d",
+      rows: [
+        ["Bundles", "3a.2d.js + 3a.2d.kit.js + 3a.coach2d.js"],
+        ["PlayMaker FSM State", b.state],
+        ["Hero Position / HP", `(${Math.round(h.x)}, ${Math.round(h.y)}) · Masks ${h.hp}/${h.maxHp}`],
+        ["Warden HP", `${b.hp} / ${b.maxHp}`],
+        ["SmoothDamp CamX", `${camX.toFixed(1)} px`],
+        ["Coach2D Grade", `${lastGrade} · Combo x${coach.combo} · Scale ${coach.linkScale.toFixed(2)}x`],
+      ],
+    }, "*");
+  }
+}
+
+let rafId = 0, lastTs = 0;
+function loop(now) {
+  rafId = requestAnimationFrame(loop);
+  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+  lastTs = now;
+  stepFrame(rawDt);
+}
+function startLoop() {
+  if (rafId || debug.paused) return;
+  lastTs = performance.now();
+  rafId = requestAnimationFrame(loop);
+}
+function stopLoop() {
+  cancelAnimationFrame(rafId);
+  rafId = 0;
+}
+
+// 6. Debug bridge (window.__3A_DEBUG__): scripted stepping, key injection and seeded reset. `?qa=1&seed=N` boots paused.
+const round3 = (v) => Math.round(v * 1000) / 1000;
+const debug = new Kit2D.DebugBridge();
+debug.setClock(() => encounter.time);
+debug.attach({
+  state: () => {
+    const h = encounter.hero, b = encounter.boss;
+    return {
+      time: round3(encounter.time),
+      hero: { x: round3(h.x), y: round3(h.y), hp: h.hp },
+      boss: { x: round3(b.x), y: round3(b.y), hp: b.hp, state: b.state },
+    };
+  },
+  step: stepFrame,
+  render: () => { renderScene(); coachLane.draw(); },
+  setKey: (code, isDown) => (isDown ? keyDown(code) : keyUp(code)),
+  clearInput: () => { for (const code of [...held]) keyUp(code); },
+  reset: resetAll,
+  startLoop,
+  stopLoop,
+}).extend({ encounter, coach, get rt() { return rt; } }).install();
+
+// Boot through the debug bridge: a `?qa=1&seed=N` page load is then the exact state `__3A_DEBUG__.reset(N)` replays.
+debug.reset();
+startLoop();
+window.__EXAMPLE__ = { get rt() { return rt; }, encounter, coach, resetAll };
+</script>
+</body>
+</html>

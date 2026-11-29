@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3a.js Example 01 — 3D Skeletal Action Combat + Coach (3a/3d + 3a/coach)</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23FF4F00'/%3E%3C/svg%3E">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111113; color: #f4f4f6;
+    font-family: "Helvetica Neue", Helvetica, Inter, Arial, sans-serif; user-select: none; }
+  #app, #app canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; font-variant-numeric: tabular-nums; }
+  .bars { position: absolute; left: 16px; right: 16px; top: 14px; display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; }
+  .unit { width: min(280px, 42vw); }
+  .unit-head { display: flex; justify-content: space-between; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 4px; color: #d4d4d8; }
+  .track { height: 6px; background: rgba(255,255,255,0.14); position: relative; margin-bottom: 4px; }
+  .fill { position: absolute; inset: 0 auto 0 0; background: #f4f4f6; width: 100%; transition: width 0.08s linear; }
+  .fill.st { background: #ff4f00; }
+  .fill.fo { background: #38bdf8; }
+  .fill.boss { background: #ff4f00; }
+  .controls { position: absolute; left: 16px; bottom: 14px; font-size: 11px; color: #a1a1aa; background: rgba(17,17,19,0.78);
+    border: 1px solid rgba(255,255,255,0.14); padding: 6px 10px; line-height: 1.6; }
+  .controls b { color: #ffffff; font-weight: 600; }
+  #toast { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); font-size: 14px; font-weight: 700;
+    letter-spacing: 0.14em; padding: 5px 14px; background: #ff4f00; color: #fff; opacity: 0; transition: opacity 0.2s; }
+  #toast.on { opacity: 1; }
+  #lock-dot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border: 2px solid #ff4f00; display: none; }
+  @media (max-width: 640px), (max-height: 440px) {
+    .bars { left: 10px; right: 10px; top: 8px; gap: 10px; }
+    .unit-head { font-size: 9.5px; letter-spacing: 0.03em; }
+    .controls { display: none; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/coach": "../build/3a.coach.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="hud">
+  <div class="bars">
+    <div class="unit">
+      <div class="unit-head"><span>DUELIST (PLAYER)</span><span id="p-hp-txt">400 / 400</span></div>
+      <div class="track"><div class="fill" id="p-hp"></div></div>
+      <div class="track" style="height:4px"><div class="fill st" id="p-st"></div></div>
+      <div class="track" style="height:4px"><div class="fill fo" id="p-fo"></div></div>
+    </div>
+    <div class="unit">
+      <div class="unit-head"><span>STONE SENTINEL (AI)</span><span id="b-hp-txt">1200 / 1200</span></div>
+      <div class="track"><div class="fill boss" id="b-hp"></div></div>
+    </div>
+  </div>
+  <div id="toast"></div>
+  <div id="lock-dot"></div>
+  <div class="controls">
+    <b>Click viewport</b> Lock mouse · <b>WASD</b> Move · <b>Shift</b> Sprint · <b>Alt</b> Walk · <b>Space</b> Dodge ·
+    <b>LMB</b> 3-Hit Combo · <b>Hold RMB</b> Heavy Leap · <b>Q</b> Lock-On · <b>G</b> Coach Mode · <b>R</b> Reset
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import {
+  Action3DEngine,
+  Actor,
+  Animator,
+  CapsuleController,
+  PlayerBrain,
+  AIBrain,
+  PostProcessStack,
+} from "3a/3d";
+import { CoachEngine, CoachOverlay } from "3a/coach";
+
+// 1. Procedural Courtyard Geometry + Collision Mesh (zero external assets)
+function buildArena() {
+  const group = new THREE.Group();
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x2a2b31, roughness: 0.78, metalness: 0.1 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0x4a4b55, roughness: 0.6, metalness: 0.12 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xff4f00, emissive: 0xff4f00, emissiveIntensity: 1.6, roughness: 0.4 });
+
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(44, 1, 44), floorMat);
+  floor.position.y = -0.5;
+  floor.receiveShadow = true;
+  group.add(floor);
+
+  // Subtle Swiss grid lines on arena floor
+  const grid = new THREE.GridHelper(40, 20, 0x52525b, 0x33333a);
+  grid.position.y = 0.01;
+  grid.userData.skipWarmUp = true;
+  group.add(grid);
+
+  // Four corner monolith pillars (also test BVH camera occluder pullback)
+  const boxes = [{ pos: [0, -0.5, 0], size: [44, 1, 44] }];
+  for (const [x, z] of [[-11, -11], [11, -11], [-11, 11], [11, 11]]) {
+    const p = new THREE.Mesh(new THREE.BoxGeometry(2.2, 5.5, 2.2), accentMat);
+    p.position.set(x, 2.75, z);
+    p.castShadow = true;
+    p.receiveShadow = true;
+    const band = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.18, 2.26), trimMat);
+    band.position.set(x, 4.4, z);
+    group.add(p, band);
+    boxes.push({ pos: [x, 2.75, z], size: [2.2, 5.5, 2.2] });
+  }
+
+  // Merge static boxes into indexed BufferGeometry for CollisionWorld BVH
+  const pos = [], idx = [];
+  for (const b of boxes) {
+    const g = new THREE.BoxGeometry(...b.size);
+    g.translate(...b.pos);
+    const pa = g.getAttribute("position"), ia = g.getIndex();
+    const base = pos.length / 3;
+    for (let i = 0; i < pa.count; i++) pos.push(pa.getX(i), pa.getY(i), pa.getZ(i));
+    for (let i = 0; i < ia.count; i++) idx.push(base + ia.getX(i));
+    g.dispose();
+  }
+  const colGeo = new THREE.BufferGeometry();
+  colGeo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  colGeo.setIndex(idx);
+
+  const arenaJson = {
+    sun: { direction: [-0.45, -0.75, -0.35], color: [1.0, 0.9, 0.78], intensity: 3.2 },
+    sky: {
+      zenith: 0x111a30, horizon: 0x6a5048, ground: 0x0a0a0e,
+      glow: { color: 0xff8a3c, intensity: 0.42, height: 0.16 },
+      clouds: { coverage: 0.58, color: 0x4a3a44, scale: 1.4, seed: 4.2 },
+    },
+    fog: { density: 0.011, color: 0x2a2228 },
+    exposure: 1.12,
+    environmentIntensity: 1.1,
+    hemiIntensity: 0.55,
+    playArea: { center: [0, 0, 0], radius: 20, bounds: { minX: -19, maxX: 19, minZ: -19, maxZ: 19 } },
+  };
+  return { arenaGltf: { scene: group }, colGeo, arenaJson };
+}
+
+// 2. Procedural Articulated Rig + Keyframed Montages + Root Motion Samples
+function buildFighterRig({ scale = 1, bodyHex = 0xe4e4e7, bladeHex = 0xff4f00, clipsDef }) {
+  const scene = new THREE.Group();
+  const root = new THREE.Bone(); root.name = "root";
+  const torso = new THREE.Bone(); torso.name = "torso"; torso.position.set(0, 0.95 * scale, 0);
+  const armR = new THREE.Bone(); armR.name = "arm_r"; armR.position.set(-0.38 * scale, 0.35 * scale, 0);
+  const handR = new THREE.Bone(); handR.name = "hand_r"; handR.position.set(0, -0.45 * scale, 0.18 * scale);
+  const tip = new THREE.Bone(); tip.name = "weapon_tip"; tip.position.set(0, 0, 1.35 * scale);
+  const lock = new THREE.Bone(); lock.name = "CAMERA_LOCK"; lock.position.set(0, 0.35 * scale, 0);
+  root.add(torso); torso.add(armR, lock); armR.add(handR); handR.add(tip);
+  scene.add(root);
+
+  const bodyMat = new THREE.MeshStandardMaterial({ color: bodyHex, roughness: 0.42, metalness: 0.25 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.55, metalness: 0.2 });
+  const bladeMat = new THREE.MeshStandardMaterial({ color: bladeHex, emissive: bladeHex, emissiveIntensity: 1.8, roughness: 0.25, metalness: 0.4 });
+
+  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.58 * scale, 0.88 * scale, 0.34 * scale), bodyMat);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.34 * scale, 0.34 * scale, 0.34 * scale), darkMat);
+  head.position.y = 0.66 * scale;
+  torso.add(chest, head);
+
+  const armMesh = new THREE.Mesh(new THREE.BoxGeometry(0.18 * scale, 0.5 * scale, 0.18 * scale), darkMat);
+  armMesh.position.y = -0.22 * scale;
+  armR.add(armMesh);
+
+  const weapon = new THREE.Mesh(new THREE.BoxGeometry(0.08 * scale, 0.08 * scale, 1.45 * scale), bladeMat);
+  weapon.position.z = 0.68 * scale;
+  handR.add(weapon);
+
+  const animations = clipsDef.map((c) => new THREE.AnimationClip(c.name, c.duration, c.tracks));
+  const animsDoc = {
+    forward: [0, 0, 1],
+    height: 1.8 * scale,
+    capsule: { radius: 0.45 * scale, halfHeight: 0.95 * scale },
+    bones: { cameraLock: "CAMERA_LOCK", weapon: ["hand_r", "weapon_tip"] },
+    actions: { idle: "idle", walk: "walk", run: "run", sprint: "sprint" },
+    clips: Object.fromEntries(clipsDef.map((c) => [c.name, c.meta])),
+  };
+  return { gltf: { scene, animations }, animsDoc };
+}
+
+const qKey = (bone, times, eulers) => {
+  const vals = [];
+  const q = new THREE.Quaternion(), eu = new THREE.Euler();
+  for (const [x, y, z] of eulers) { q.setFromEuler(eu.set(x, y, z)); vals.push(q.x, q.y, q.z, q.w); }
+  return new THREE.QuaternionKeyframeTrack(`${bone}.quaternion`, times, vals);
+};
+const pKey = (bone, times, pts) => new THREE.VectorKeyframeTrack(`${bone}.position`, times, pts.flat());
+const rmLinear = (dur, dx, dy, dz, fps = 30) => {
+  const n = Math.max(2, Math.round(dur * fps) + 1);
+  return {
+    fps,
+    samples: Array.from({ length: n }, (_, i) => {
+      const k = i / (n - 1);
+      const ease = k < 0.7 ? (k / 0.7) : 1;
+      const arcY = dy > 0 ? Math.sin(k * Math.PI) * dy : 0;
+      return [dx * ease, arcY, dz * ease, 0];
+    }),
+  };
+};
+
+// Build Hero Clips (idle, gaits, 4-way scaled dodges, 3-hit combo, airborne heavy slam)
+const heroClips = [
+  { name: "idle", duration: 1.2, tracks: [qKey("arm_r", [0, 0.6, 1.2], [[-0.25, 0.2, 0], [-0.32, 0.2, 0], [-0.25, 0.2, 0]])], meta: { duration: 1.2, loop: true, events: [] } },
+  { name: "walk", duration: 0.8, tracks: [qKey("torso", [0, 0.4, 0.8], [[0.06, 0.08, 0], [0.06, -0.08, 0], [0.06, 0.08, 0]])], meta: { duration: 0.8, loop: true, events: [] } },
+  { name: "run", duration: 0.6, tracks: [qKey("torso", [0, 0.3, 0.6], [[0.16, 0.14, 0], [0.16, -0.14, 0], [0.16, 0.14, 0]]), qKey("arm_r", [0, 0.3, 0.6], [[-0.5, 0, 0], [0.1, 0, 0], [-0.5, 0, 0]])], meta: { duration: 0.6, loop: true, events: [] } },
+  { name: "sprint", duration: 0.45, tracks: [qKey("torso", [0, 0.22, 0.45], [[0.28, 0.18, 0], [0.28, -0.18, 0], [0.28, 0.18, 0]])], meta: { duration: 0.45, loop: true, events: [] } },
+  ...[["dodge_f", 0, 4.2], ["dodge_b", 0, -4.2], ["dodge_l", 3.8, 0], ["dodge_r", -3.8, 0]].map(([name, dx, dz]) => ({
+    name, duration: 0.55,
+    tracks: [qKey("torso", [0, 0.22, 0.55], [[0, 0, 0], [0.45, 0, dx ? Math.sign(dx) * -0.4 : 0], [0, 0, 0]])],
+    meta: {
+      duration: 0.55,
+      rootMotion: rmLinear(0.55, dx, 0, dz),
+      notifies: [{ class: "BANS_GSAttackState", start: 0, end: 0.38, props: {} }],
+      events: [
+        { type: "iframe", start: 0.02, end: 0.34 },
+        { type: "pureScale", start: 0, end: 0.4, axis: "EAMScaleRateAxis::All", pureScale: 1.25 },
+        { type: "dodgeWindow", start: 0.34, end: 0.55 },
+        { type: "comboWindow", start: 0.28, end: 0.52 },
+      ],
+    },
+  })),
+  ...[0, 1, 2].map((step) => ({
+    name: `atk_${step + 1}`, duration: 0.72,
+    tracks: [
+      qKey("torso", [0, 0.2, 0.38, 0.72], [[0, -0.4, 0], [0.15, -0.5, 0], [0.2, 0.65 * (step % 2 ? -1 : 1), 0], [0, 0, 0]]),
+      qKey("arm_r", [0, 0.18, 0.34, 0.72], [[-1.2, 0, -0.4], [-1.5, 0, -0.6], [0.55, 0.4, 0.4], [-0.25, 0.2, 0]]),
+    ],
+    meta: {
+      duration: 0.72,
+      rootMotion: rmLinear(0.72, 0, 0, 1.6 + step * 0.4),
+      notifies: [{ class: "BANS_GSAttackState", start: 0, end: 0.52, props: {} }],
+      events: [
+        { type: "rotate", start: 0, end: 0.22, speed: 540 },
+        { type: "moveScale", start: 0.05, end: 0.34, axis: "EAMScaleRateAxis::AxisX", minRate: 0.5, maxRate: 2.2, moveOffset: -1.3 },
+        { type: "hit", start: 0.20, end: 0.38, bones: ["hand_r", "weapon_tip"], radius: 0.55, id: 101 + step },
+        { type: "comboWindow", start: 0.36, end: 0.64 },
+        { type: "dodgeWindow", start: 0.34, end: 0.72 },
+      ],
+    },
+  })),
+  {
+    name: "charge_start", duration: 0.35,
+    tracks: [qKey("arm_r", [0, 0.35], [[-0.25, 0.2, 0], [-2.1, 0, 0]])],
+    meta: { duration: 0.35, notifies: [{ class: "BANS_GSAttackState", start: 0, end: 0.35, props: { EnableMove: true } }], events: [{ type: "dodgeWindow", start: 0.05, end: 0.35 }] },
+  },
+  {
+    name: "charge_loop", duration: 0.5,
+    tracks: [qKey("arm_r", [0, 0.25, 0.5], [[-2.1, 0, 0], [-2.2, 0.1, 0], [-2.1, 0, 0]])],
+    meta: { duration: 0.5, loop: true, events: [{ type: "dodgeWindow", start: 0, end: 0.5 }] },
+  },
+  {
+    name: "heavy_slam", duration: 0.95,
+    tracks: [
+      qKey("torso", [0, 0.35, 0.58, 0.95], [[0, 0, 0], [-0.25, 0, 0], [0.48, 0, 0], [0, 0, 0]]),
+      qKey("arm_r", [0, 0.35, 0.56, 0.95], [[-2.1, 0, 0], [-2.4, 0, 0], [0.85, 0, 0], [-0.25, 0.2, 0]]),
+    ],
+    meta: {
+      duration: 0.95,
+      rootMotion: rmLinear(0.95, 0, 1.85, 3.4),
+      notifies: [
+        { class: "BANS_GSAttackState", start: 0, end: 0.74, props: {} },
+        { class: "BANS_GSSwitchMovementMode", start: 0.06, end: 0.56, props: { MovementMode: "EMovementMode::MOVE_Flying" } },
+      ],
+      events: [
+        { type: "rotate", start: 0, end: 0.35, speed: 480 },
+        { type: "moveScale", start: 0.06, end: 0.54, axis: "EAMScaleRateAxis::AxisX", minRate: 0.6, maxRate: 2.6, moveOffset: -1.5 },
+        { type: "hit", start: 0.46, end: 0.64, bones: ["hand_r", "weapon_tip"], radius: 0.85, id: 201 },
+        { type: "dodgeWindow", start: 0.66, end: 0.95 },
+      ],
+    },
+  },
+  {
+    name: "hit_react", duration: 0.45,
+    tracks: [pKey("torso", [0, 0.15, 0.45], [[0, 0.95, 0], [0, 0.9, -0.25], [0, 0.95, 0]])],
+    meta: { duration: 0.45, events: [{ type: "hitCancel", start: 0.25, end: 0.45 }] },
+  },
+];
+
+// Build Stone Sentinel Boss Clips (delayed overhead cleave, twin sweep, leap slam)
+const bossClips = [
+  { name: "b_idle", duration: 1.4, tracks: [qKey("arm_r", [0, 0.7, 1.4], [[-0.3, 0.15, 0], [-0.4, 0.15, 0], [-0.3, 0.15, 0]])], meta: { duration: 1.4, loop: true, events: [] } },
+  { name: "b_walk", duration: 0.9, tracks: [qKey("torso", [0, 0.45, 0.9], [[0.1, 0.1, 0], [0.1, -0.1, 0], [0.1, 0.1, 0]])], meta: { duration: 0.9, loop: true, rootMotion: rmLinear(0.9, 0, 0, 4.8), events: [] } },
+  {
+    name: "b_delayed_cleave", duration: 1.55,
+    tracks: [
+      qKey("torso", [0, 0.75, 0.98, 1.55], [[0, 0, 0], [-0.3, -0.35, 0], [0.42, 0.3, 0], [0, 0, 0]]),
+      qKey("arm_r", [0, 0.78, 0.96, 1.55], [[-0.3, 0, 0], [-2.35, -0.2, 0], [0.75, 0.2, 0], [-0.3, 0, 0]]),
+    ],
+    meta: {
+      duration: 1.55,
+      rootMotion: rmLinear(1.55, 0, 0, 3.2),
+      events: [
+        { type: "speedRate", start: 0.25, end: 0.72, rate: 0.55 }, // Delayed wind-up (slow-fast slash)
+        { type: "rotate", start: 0, end: 0.72, speed: 260 },
+        { type: "warning", start: 0.65, end: 0.88, bones: ["hand_r", "weapon_tip"], radius: 0.9 },
+        { type: "hit", start: 0.86, end: 1.04, bones: ["hand_r", "weapon_tip"], radius: 0.85, id: 901 },
+      ],
+    },
+  },
+  {
+    name: "b_twin_sweep", duration: 1.75,
+    tracks: [
+      qKey("torso", [0, 0.45, 0.68, 1.05, 1.28, 1.75], [[0, 0, 0], [0.1, -0.6, 0], [0.15, 0.7, 0], [0.1, 0.6, 0], [0.2, -0.75, 0], [0, 0, 0]]),
+      qKey("arm_r", [0, 0.45, 0.66, 1.05, 1.26, 1.75], [[-0.3, 0, 0], [-1.2, -0.8, 0], [0.3, 0.8, 0], [-1.1, 0.7, 0], [0.4, -0.8, 0], [-0.3, 0, 0]]),
+    ],
+    meta: {
+      duration: 1.75,
+      rootMotion: rmLinear(1.75, 0, 0, 3.6),
+      events: [
+        { type: "rotate", start: 0, end: 0.5, speed: 300 },
+        { type: "hit", start: 0.52, end: 0.68, bones: ["hand_r", "weapon_tip"], radius: 0.8, id: 902 },
+        { type: "rotate", start: 0.75, end: 1.1, speed: 300 },
+        { type: "hit", start: 1.12, end: 1.28, bones: ["hand_r", "weapon_tip"], radius: 0.85, id: 903 },
+      ],
+    },
+  },
+  {
+    name: "b_stagger", duration: 0.6,
+    tracks: [pKey("torso", [0, 0.2, 0.6], [[0, 1.33, 0], [0, 1.25, -0.35], [0, 1.33, 0]])],
+    meta: { duration: 0.6, events: [] },
+  },
+];
+
+const heroData = {
+  stats: { hpMax: 400, staminaMax: 160, attack: 58, defense: 95, critRate: 1800, critMultiplier: 4500, tenacity: 1 },
+  stamina: { max: 160, regenPerSec: 36, sprintPerSec: 14, regenBlockedDuringCostWindows: true, depletion: { noRegenSec: 1.2, staminaDepletedStateSec: 1.5 } },
+  movement: { walk: 1.8, run: 6.5, sprint: 10.6, backwardRate: 0.75, turnSpeed: 540, bigTurnSpeed: 540 },
+  focus: {
+    activeConfig: "1",
+    perfectDodgeGain: 45,
+    configs: { "1": [{ level: 0, threshold: 0, protectTime: -1, decayPerSec: 0 }, { level: 1, threshold: 100, protectTime: 8, decayPerSec: 4 }, { level: 2, threshold: 200, normalMax: true, protectTime: 8, decayPerSec: 6 }] },
+  },
+  dodge: {
+    perfect: { toleranceSec: 0.22, clips: { F: "dodge_f", B: "dodge_b", L: "dodge_l", R: "dodge_r" }, rewards: { invulnerableSec: 0.65, focusGain: 50 } },
+    chain: [{ staminaCost: 18, clips: { F: "dodge_f", B: "dodge_b", L: "dodge_l", R: "dodge_r" } }],
+  },
+  lightCombo: [0, 1, 2].map((i) => ({
+    skill: 101 + i, clip: `atk_${i + 1}`, staminaCost: 10,
+    focusGain: [{ effect: 101 + i, value: 28 }],
+    damage: { [101 + i]: { damageMult: 1.0 + i * 0.25, flatDamage: 8, hitWeight: i === 2 ? 3 : 1, armorBreak: 25 } },
+  })),
+  sprintLight: { skill: 101, clip: "atk_1", staminaCost: 12, focusGain: [{ effect: 101, value: 30 }], damage: { 101: { damageMult: 1.25, flatDamage: 10, hitWeight: 2 } } },
+  heavy: {
+    loopClip: "charge_loop", loopLength: 0.5, loopStaminaCost: 8,
+    charge: { focusGainStartsAfter: 0.15, focusGainPerSec: 65, damageReductionWhileCharging: 0.3, consumesAllFocus: true },
+    levels: [0, 1, 2].map((lv) => ({
+      skill: 201 + lv, clip: "heavy_slam", chargeStartClip: "charge_start", chargeStartCost: 10, staminaCost: 22,
+      damage: { 201: { damageMult: 2.1 + lv * 0.85, flatDamage: 24, hitWeight: 4, armorBreak: 80 } },
+    })),
+  },
+  poise: { hitReactions: { normal: { levels: { 1: { sectors: "OneDir", clips: { F: "hit_react" } }, 2: { sectors: "OneDir", clips: { F: "hit_react" } } } } }, death: { levels: { 1: { sectors: "OneDir", clips: { F: "hit_react" } } } } },
+};
+
+const bossData = {
+  stats: { hp: 1200, attack: 48, defense: 110, dmgDef: 0, turnSpeed: 260, aiRunSpeedRate: 1, moveSpeed: { normal: 3.2, fast: 5.4 }, perception: { hear: 25, sight: 30, visionAngle: 180 } },
+  phases: [{ id: "p1", hpPctAbove: 0 }],
+  damageModel: { params: { minPreMultiplier: 0.2, playerDesiredHp: 400, defA: 0.48, defB: 90, defC: 0.52, critBase: 1.35, noiseMin: 0.98, noiseMax: 1.02 } },
+  poise: {
+    superArmorLevels: {},
+    hitReactions: { normal: { levels: { 3: { sectors: "OneDir", clips: { F: "b_stagger" } }, 4: { sectors: "OneDir", clips: { F: "b_stagger" } } } } },
+    death: { levels: { 1: { sectors: "OneDir", clips: { F: "b_stagger" } } } },
+  },
+  skills: {
+    "2001": {
+      clip: "b_delayed_cleave", cooldown: 2.5, preCooldown: 0, moveScaleClamp: { min: 0.6, max: 2.2 },
+      damage: { "901": { damageMult: 1.25, flatDamage: 12, hitWeight: 2 } },
+      ai: { rangeMin: 0, rangeMax: 7.5, heightMax: 5, optimalMin: 1.5, optimalMax: 5.5, optimalScore: 50, cooldownScorePerSec: 5, cooldownScoreMax: 50, angleScores: [40, 40, 40, 40, 40, 40, 40, 40], next: [] },
+    },
+    "2002": {
+      clip: "b_twin_sweep", cooldown: 3.2, preCooldown: 0, moveScaleClamp: { min: 0.6, max: 2.2 },
+      damage: { "902": { damageMult: 0.9, flatDamage: 8, hitWeight: 1 }, "903": { damageMult: 1.15, flatDamage: 10, hitWeight: 2 } },
+      ai: { rangeMin: 0, rangeMax: 7.5, heightMax: 5, optimalMin: 1.5, optimalMax: 5.5, optimalScore: 45, cooldownScorePerSec: 5, cooldownScoreMax: 50, angleScores: [40, 40, 40, 40, 40, 40, 40, 40], next: [] },
+    },
+  },
+  effects: {},
+  ai: {
+    initialWatchTime: [0.4, 0.8],
+    scoreConfig: { realComboAddition: 15, otherComboSkillSubtraction: -10, firstSkillRealComboAddition: 10, firstSkillRealComboSkillReduceNum: 0, endSkillAddition: 20, endSkillSubtraction: 0 },
+    turnSkills: { leftSmall: 0, leftBig: 0, rightSmall: 0, rightBig: 0, smallMaxAngle: 180 },
+    eqs: { generator: { innerRadius: 5, outerRadius: 9, rings: 2, pointsPerRing: 16 } },
+    cbg: { rules: [] },
+    behaviorTree: {
+      type: "selector",
+      services: [{ type: "watchTimeTick", interval: 0.5, randomDeviation: 0.1 }],
+      children: [
+        {
+          type: "sequence",
+          decorators: [{ type: "fsmState", state: "BATTLE_WANDER" }],
+          children: [
+            { type: "selector", children: [
+              { type: "enterAttack", decorators: [{ type: "watchTimeRemaining", invert: true }], comboBudget: [2, 3] },
+              { type: "eqsMove" },
+            ] },
+          ],
+        },
+        {
+          type: "sequence",
+          children: [
+            { type: "selector", children: [
+              { type: "enterAttack", decorators: [{ type: "comboBudgetAtMost", value: 0 }], comboBudget: [2, 3] },
+              { type: "sequence", children: [] },
+            ] },
+            { id: "mainCombo", type: "combo", stages: [[2001, 2002]], lengthWeights: [{ length: 1, weight: 10000 }], topRandomPercent: 100, beginRotateAngle: 180, useTurnSkills: false, forceComboRelation: false, moveSpeed: "RUN" },
+            { type: "selector", children: [
+              { type: "enterWander", decorators: [{ type: "comboBudgetAtMost", value: 0 }], watchTime: [0.9, 1.4] },
+              { type: "sequence", children: [] },
+            ] },
+          ],
+        },
+      ],
+    },
+  },
+};
+
+// 3. Boot Action3DEngine + Actors + CoachEngine
+const engine = new Action3DEngine({
+  container: document.querySelector("#app"),
+  touch: false,
+  stageOptions: { fov: 46 },
+});
+const { arenaGltf, colGeo, arenaJson } = buildArena();
+const world = engine.createWorld({ arenaJson, arenaGltf, collisionGeometry: colGeo, playerHeight: 1.7 });
+world.damageModel = bossData.damageModel;
+
+const heroBuild = buildFighterRig({ scale: 1.0, bodyHex: 0xf4f4f6, bladeHex: 0xff4f00, clipsDef: heroClips });
+const bossBuild = buildFighterRig({ scale: 1.4, bodyHex: 0x52525b, bladeHex: 0xfbbf24, clipsDef: bossClips });
+
+const hero = new Actor(world, {
+  id: "duelist", team: "player", isPlayer: true,
+  animator: new Animator(heroBuild.gltf, heroBuild.animsDoc, "duelist"),
+  controller: new CapsuleController(world.collision, heroBuild.animsDoc.capsule),
+  data: heroData,
+}).setBrain(new PlayerBrain({ labels: { perfectDodge: "PERFECT DODGE" } }));
+
+const boss = new Actor(world, {
+  id: "sentinel", team: "enemy",
+  animator: new Animator(bossBuild.gltf, bossBuild.animsDoc, "sentinel"),
+  controller: new CapsuleController(world.collision, bossBuild.animsDoc.capsule),
+  data: bossData,
+}).setBrain(new AIBrain({ idleClip: "b_idle", locoFreeClips: ["b_walk"], locoLockClips: ["b_walk"] }));
+
+// Wire boss melee hit resolution via Actor plugin
+boss.use({
+  resolveHits() {
+    if (boss.state !== "skill" || !boss.brain.skill || !hero.alive) return;
+    const sk = boss.brain.skill.data;
+    if (!sk?.damage) return;
+    const hits = boss.hitter.test(
+      { a: hero.ch.position.clone().setY(0.45), b: hero.ch.position.clone().setY(1.45), r: 0.45 },
+      "hero",
+    );
+    for (const h of hits) {
+      const eff = sk.damage[String(h.event.id)];
+      if (eff) hero.receiveHit(boss, eff, h.point, { effectId: h.event.id });
+    }
+  },
+});
+
+world.addActor(hero, { role: "player" });
+world.addActor(boss, { role: "boss" });
+
+// Attach 3a/coach (enabled by default in the example so users immediately experience Link-Time + rhythm grading!)
+let seenStamp = -1;
+const coach = new CoachEngine({
+  now: () => world.simTime,
+  isPlaying: () => engine.state === "fight",
+  playerHp: () => hero.hp,
+  targetHp: () => boss.hp,
+  enabled: true,
+  linkTime: true,
+  actionKeys: new Set(["Space"]),
+  createScript: (ctx) => ({
+    name: "Sentinel",
+    reset() { seenStamp = -1; },
+    update() {
+      if (boss.state !== "skill" || !boss.ch.cur || boss.ch.cur.stamp === seenStamp) return;
+      seenStamp = boss.ch.cur.stamp;
+      const sid = boss.brain.skill?.id;
+      if (sid === "2001") {
+        // Delayed Cleave has a 0.55x speedRate window from 0.25..0.72 -> impact arrives ~1.24s after cast!
+        const impact = ctx.now + 1.24;
+        ctx.announce({ key: "2001", name: "Delayed Overhead Cleave", intro: "0.55x slow wind-up! Wait out the feint, press Space on the orange mark." });
+        ctx.show({
+          kind: "2001", title: "Delayed Overhead Cleave", hint: "Press Space right before the blade drops for a Perfect Dodge",
+          type: "dodge", counter: true,
+          steps: [{ key: "Space", label: "Dodge", at: impact - 0.06, early: impact - 0.24, late: impact + 0.05 }],
+          endsAt: impact + 0.35,
+        });
+      } else if (sid === "2002") {
+        const t1 = ctx.now + 0.52, t2 = ctx.now + 1.12;
+        ctx.announce({ key: "2002", name: "Twin Horizontal Sweep", intro: "Two consecutive sweeps — dodge twice in rhythm." });
+        ctx.show({
+          kind: "2002", title: "Twin Horizontal Sweep", hint: "Two-beat dodge sequence",
+          type: "dodge", counter: true,
+          steps: [
+            { key: "Space", label: "Sweep 1", at: t1 - 0.05, early: t1 - 0.22, late: t1 + 0.05 },
+            { key: "Space", label: "Sweep 2", at: t2 - 0.05, early: t2 - 0.22, late: t2 + 0.05 },
+          ],
+          endsAt: t2 + 0.35,
+        });
+      }
+    },
+  }),
+});
+const overlay = new CoachOverlay(coach, { labels: { badge: "3A/COACH [G]" } });
+engine.attachCoach(coach, overlay);
+
+let restartTimer = 0;
+function resetEncounter() {
+  clearTimeout(restartTimer);
+  engine.clearEndTimers();
+  world.resetSubsystems();
+  hero.reset(new THREE.Vector3(0, 0, -5.5), 0);
+  boss.reset(new THREE.Vector3(0, 0, 4.5), Math.PI);
+  boss.brain.becomeAware("arena");
+  hero.brain.lockOn = true;
+  hero.brain.lockTarget = boss;
+  engine.camera.snap(0, -0.18);
+  coach.reset();
+  engine.clock.start();
+  engine.setState("fight");
+}
+
+const toastEl = document.querySelector("#toast");
+let toastTimer = 0;
+function showToast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("on"), 1100);
+}
+engine.events.on("toast", ({ text }) => showToast(text));
+// The auto-restart runs on wall-clock time: it is skipped while the debug bridge holds the simulation clock.
+engine.events.on("actor:dead", () => {
+  restartTimer = setTimeout(() => { if (!engine.debug.paused) resetEncounter(); }, 1200);
+});
+
+engine.input.subscribe((code, down) => {
+  if (!down) return;
+  if (code === "KeyG") {
+    const on = coach.toggle();
+    showToast(on ? "COACH: ENABLED" : "COACH: OFF");
+  } else if (code === "KeyR") {
+    resetEncounter();
+    showToast("ENCOUNTER RESET");
+  }
+});
+
+// Sync minimal HUD & broadcast live telemetry to parent documentation workbench
+const elPhp = document.querySelector("#p-hp"), elPst = document.querySelector("#p-st"), elPfo = document.querySelector("#p-fo");
+const elBhp = document.querySelector("#b-hp"), elPhpTxt = document.querySelector("#p-hp-txt"), elBhpTxt = document.querySelector("#b-hp-txt");
+const elLock = document.querySelector("#lock-dot");
+const proj = new THREE.Vector3();
+let frameCount = 0;
+
+engine.events.on("frame:hud", ({ player, boss: b, lockPos }) => {
+  elPhp.style.width = `${(100 * player.hp) / player.maxHp}%`;
+  elPst.style.width = `${(100 * player.stamina) / player.maxStamina}%`;
+  elPfo.style.width = `${(100 * player.brain.focus) / player.brain.focusMax}%`;
+  elBhp.style.width = `${(100 * b.hp) / b.maxHp}%`;
+  elPhpTxt.textContent = `${Math.round(player.hp)} / ${player.maxHp}`;
+  elBhpTxt.textContent = `${Math.round(b.hp)} / ${b.maxHp}`;
+
+  if (lockPos) {
+    proj.copy(lockPos).project(engine.stage.camera);
+    elLock.style.display = proj.z < 1 ? "block" : "none";
+    elLock.style.left = `${(proj.x * 0.5 + 0.5) * innerWidth}px`;
+    elLock.style.top = `${(-proj.y * 0.5 + 0.5) * innerHeight}px`;
+  } else elLock.style.display = "none";
+
+  if (++frameCount % 4 === 0 && window.parent !== window) {
+    const lastGrade = coach.history[coach.history.length - 1]?.grade || "—";
+    window.parent.postMessage({
+      type: "3a:telemetry",
+      example: "combat-3d",
+      rows: [
+        ["Package", "3a/3d + 3a/coach"],
+        ["Hero Clip", `${player.ch.clipName || "idle"} (${player.ch.clipTime.toFixed(2)}s)`],
+        ["Velocity / Yaw", `${player.brain.vel.length().toFixed(2)} m/s · ${(player.ch.yaw * 57.2958).toFixed(0)}°`],
+        ["Stamina / Focus", `${Math.round(player.stamina)} · ${player.brain.focusPips} pips`],
+        ["Sentinel AI", `${b.brain.fsm} · ${b.ch.clipName || "idle"}`],
+        ["Coach Grade", `${lastGrade} · Combo x${coach.combo} · Scale ${coach.linkScale.toFixed(2)}x`],
+      ],
+    }, "*");
+  }
+});
+
+await engine.stage.warmUp();
+engine.stage.setPostProcess(new PostProcessStack(engine.stage.renderer, engine.stage.scene, engine.stage.camera, {
+  samples: 2,
+  bloom: { strength: 0.42, radius: 0.55, threshold: 1.0 },
+  vignette: 0.3,
+}));
+// Boot through the debug bridge: a `?qa=1&seed=N` page load is then the exact state `__3A_DEBUG__.reset(N)` replays.
+engine.debug.attach({ reset: resetEncounter });
+engine.debug.reset();
+engine.startLoop();
+window.__EXAMPLE__ = { engine, world, hero, boss, coach, resetEncounter };
+</script>
+</body>
+</html>

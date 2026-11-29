@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Volume Lab — Jackknife Transmittance & Gabor Field LOD</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top { max-width: 520px; }
+  .panel { width: 290px; }
+  .split-label { top: 50%; bottom: auto; }
+  #split-l { left: 16px; } #split-r { right: 322px; }
+  #divider { position: fixed; top: 0; bottom: 0; left: 50%; width: 1px; background: rgba(196,255,87,0.6); z-index: 9; display: none; pointer-events: none; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="divider"></div>
+<div class="split-label" id="split-l">naive exp(−τ̂)</div>
+<div class="split-label" id="split-r">jackknife cos(S)·exp(−X̄)</div>
+
+<div class="hud-top">
+  <h1>Volume Lab · 体积渲染实验室</h1>
+  <p id="hud-sub">Jackknife transmittance (Peters, TOG 2025) · Gabor Fields LOD (Condor et al., TOG 2026)</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">Scene</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="mode-smoke" type="button">Smoke / Fog (V5)</button>
+    <button class="mini-btn" id="mode-gabor" type="button">Gabor Clouds (V4)</button>
+  </div>
+
+  <div id="smoke-ui">
+    <div class="sec-title">Transmittance estimator</div>
+    <div class="mini-row three">
+      <button class="mini-btn" id="est-naive" type="button">naive</button>
+      <button class="mini-btn" id="est-jack" type="button">jackknife</button>
+      <button class="mini-btn active" id="est-split" type="button">split</button>
+    </div>
+    <div class="sec-title">Density source</div>
+    <div class="mini-row three">
+      <button class="mini-btn active" id="src-plume" type="button">fbm plume</button>
+      <button class="mini-btn" id="src-fog" type="button">fog bank</button>
+      <button class="mini-btn" id="src-seq" type="button">baked seq.</button>
+    </div>
+    <div class="row" style="margin-top:9px">
+      <div class="row-head"><span>View-ray samples</span><span id="v-steps">48</span></div>
+      <input id="s-steps" type="range" min="2" max="128" step="2" value="48">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Light-ray samples</span><span id="v-lsteps">4</span></div>
+      <input id="s-lsteps" type="range" min="2" max="32" step="2" value="4">
+    </div>
+    <div class="row">
+      <div class="row-head"><span>Density scale</span><span id="v-dens">10</span></div>
+      <input id="s-dens" type="range" min="1" max="30" step="0.5" value="10">
+    </div>
+    <div class="mini-row">
+      <button class="mini-btn active" id="btn-fire" type="button">fire point light</button>
+      <button class="mini-btn active" id="btn-is" type="button">variance-aware IS</button>
+    </div>
+    <div class="mini-row" style="grid-template-columns: 1fr">
+      <button class="mini-btn" id="btn-err" type="button">error vs reference (naive & jackknife)</button>
+    </div>
+    <div class="stats" id="smoke-stats">—</div>
+  </div>
+
+  <div id="gabor-ui" style="display:none">
+    <div class="sec-title">Level of detail (pixel footprint)</div>
+    <div class="mini-row">
+      <button class="mini-btn" id="lod-off" type="button">LOD off</button>
+      <button class="mini-btn active" id="lod-smooth" type="button">continuous</button>
+      <button class="mini-btn" id="lod-stoch" type="button">stochastic</button>
+      <button class="mini-btn" id="lod-hard" type="button">hard prune</button>
+    </div>
+    <div class="sec-title">Per-ray selection</div>
+    <div class="mini-row">
+      <button class="mini-btn" id="sel-freq" type="button">power-law + CV</button>
+      <button class="mini-btn" id="sel-orient" type="button">orientation IS</button>
+    </div>
+    <div class="sec-title">Kernels</div>
+    <div class="mini-row">
+      <button class="mini-btn active" id="k-gabor" type="button">Gabor field</button>
+      <button class="mini-btn" id="k-gauss" type="button">Gaussian base</button>
+    </div>
+    <div class="row" style="margin-top:9px">
+      <div class="row-head"><span>Camera distance</span><span id="v-dist">14</span></div>
+      <input id="s-dist" type="range" min="4" max="160" step="1" value="14">
+    </div>
+    <div class="mini-row">
+      <button class="mini-btn" id="btn-fly" type="button">fly away</button>
+      <button class="mini-btn" id="btn-reseed" type="button">new clouds</button>
+    </div>
+    <div class="stats" id="gabor-stats">—</div>
+  </div>
+</div>
+
+<div class="hint" id="hint"><b>拖拽</b> 环绕 · <b>滚轮</b> 缩放 · split 模式左半 naive / 右半 jackknife（同样采样数）</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { VolumeRaymarcher, bakeSmokeSequence, GaborFieldVolume, GaborKernelMixture, generateCloudField } from "3a/3d";
+import { createRenderer, applySky, addGround, addLights } from "./shared/look.js";
+
+const params = new URLSearchParams(location.search);
+const QA = params.get("qa") === "1";
+
+function seededRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const renderer = createRenderer({ preset: "studio", antialias: false, maxDpr: 1 });
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 600);
+camera.position.set(4.2, 2.6, 5.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.2, 0);
+controls.enableDamping = !QA;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Opaque scene (rendered first into a target with a depth texture so the march stops at geometry)
+// ---------------------------------------------------------------------------------------------------------------
+// Backdrop only: the volume march and `measureError()` render `volumeScene` alone, so sky/env/fog here never
+// reach the measured buffers. The key light keeps the original sun direction that the smoke is lit from.
+const scene = new THREE.Scene();
+applySky(renderer, scene, "studio", { fog: { near: 16, far: 60 } });
+const { key: sun } = addLights(scene, { preset: "studio", shadowExtent: 6, shadowMapSize: 1024 });
+sun.position.set(5, 8, 3);
+addGround(scene, { preset: "studio", radius: 30 });
+const pillarMat = new THREE.MeshStandardMaterial({ color: 0x8c7b66, roughness: 0.8 });
+for (let i = 0; i < 5; i++) {
+  const a = (i / 5) * Math.PI * 2 + 0.3;
+  const p = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 2.2 + (i % 2) * 0.8, 12), pillarMat);
+  p.position.set(Math.cos(a) * 1.25, (2.2 + (i % 2) * 0.8) / 2, Math.sin(a) * 1.25);
+  p.castShadow = p.receiveShadow = true;
+  scene.add(p);
+}
+const brazier = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.25, 0.3, 16), new THREE.MeshStandardMaterial({ color: 0x2b2420, emissive: 0xff5a1a, emissiveIntensity: 0.6 }));
+brazier.position.set(0, 0.15, 0);
+brazier.castShadow = brazier.receiveShadow = true;
+scene.add(brazier);
+
+const opaqueRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(1, 1) });
+const volumeRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+// Volume (premultiplied radiance, alpha = 1 - T) over the opaque HDR image, then ACES + sRGB.
+const composite = new FullScreenQuad(new THREE.ShaderMaterial({
+  uniforms: { tScene: { value: opaqueRT.texture }, tVolume: { value: volumeRT.texture } },
+  vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+  fragmentShader: `uniform sampler2D tScene; uniform sampler2D tVolume; varying vec2 vUv;
+    void main() {
+      vec4 s = texture2D(tScene, vUv); vec4 v = texture2D(tVolume, vUv);
+      gl_FragColor = vec4(s.rgb * (1.0 - clamp(v.a, 0.0, 1.0)) + max(v.rgb, vec3(0.0)), 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+  depthTest: false, depthWrite: false,
+}));
+
+// ---------------------------------------------------------------------------------------------------------------
+// V5: smoke / fog volume with naive vs jackknife transmittance
+// ---------------------------------------------------------------------------------------------------------------
+const volumeScene = new THREE.Scene();
+const smoke = new VolumeRaymarcher({
+  bounds: new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 4, 2)),
+  shape: "plume",
+  densityScale: 10,
+  noiseScale: 1.6,
+  wind: new THREE.Vector3(0.05, 0.45, 0.02),
+  coverage: 0.65,
+  steps: 48,
+  lightSteps: 4,
+  misSteps: 4,
+  lightDirection: sun.position.clone().normalize(),
+  lightColor: new THREE.Color(4.2, 3.9, 3.4),
+  ambient: new THREE.Color(0.18, 0.22, 0.3),
+  anisotropy: 0.35,
+  seed: QA ? 7 : 0,
+});
+smoke.setDepthTexture(opaqueRT.depthTexture);
+volumeScene.add(smoke.mesh);
+const fireLight = { position: new THREE.Vector3(0, 0.6, 0), color: new THREE.Color(1.2, 0.5, 0.15) };
+let fireOn = true;
+let sequence = null;
+
+// ---------------------------------------------------------------------------------------------------------------
+// V4: Gabor cloud field
+// ---------------------------------------------------------------------------------------------------------------
+const gaborScene = new THREE.Scene();
+const skyScene = new THREE.Scene();
+skyScene.background = new THREE.Color(0.32, 0.48, 0.72);
+let cloudSeed = 3;
+let gabor = null, gaussOnly = null, activeCloud = null;
+function buildClouds() {
+  gabor?.dispose(); gaussOnly?.dispose();
+  if (gabor) gaborScene.remove(gabor.mesh);
+  if (gaussOnly) gaborScene.remove(gaussOnly.mesh);
+  const mix = generateCloudField({ rng: seededRng(cloudSeed), count: 14, size: [14, 2, 14], radius: [0.7, 1.4], depth: 1, frequency: [1.1, 2.2] });
+  const base = new GaborKernelMixture(64);
+  for (let i = 0; i < mix.count; i++) {
+    if (mix.isGabor(i)) continue;
+    base.add({ position: [mix.mu[i * 3], mix.mu[i * 3 + 1], mix.mu[i * 3 + 2]], scale: [mix.scale[i * 3], mix.scale[i * 3 + 1], mix.scale[i * 3 + 2]],
+      rotation: [mix.quat[i * 4], mix.quat[i * 4 + 1], mix.quat[i * 4 + 2], mix.quat[i * 4 + 3]], weight: mix.weight[i] });
+  }
+  const opts = { gridResolution: 32, lightResolution: 40, density: 1.6, lightDirection: new THREE.Vector3(0.35, 0.85, 0.25),
+    lightColor: new THREE.Color(3.4, 3.2, 3.0), ambient: new THREE.Color(0.45, 0.55, 0.72) };
+  gabor = new GaborFieldVolume(mix, opts);
+  gaussOnly = new GaborFieldVolume(base, opts);
+  gaborScene.add(gabor.mesh, gaussOnly.mesh);
+  setKernels(activeCloud === gaussOnly ? "gauss" : "gabor");
+  applyGaborUi();
+}
+function setKernels(which) {
+  activeCloud = which === "gauss" ? gaussOnly : gabor;
+  gabor.mesh.visible = activeCloud === gabor;
+  gaussOnly.mesh.visible = activeCloud === gaussOnly;
+  document.getElementById("k-gabor").classList.toggle("active", which !== "gauss");
+  document.getElementById("k-gauss").classList.toggle("active", which === "gauss");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// UI state
+// ---------------------------------------------------------------------------------------------------------------
+let mode = "smoke";
+let estimatorView = "split";
+let lodMode = "smooth";
+let freqSel = false, orientSel = false;
+let flyT = -1;
+const $ = (id) => document.getElementById(id);
+function group(ids, active) { for (const id of ids) $(id).classList.toggle("active", id === active); }
+
+function setMode(m) {
+  mode = m;
+  group(["mode-smoke", "mode-gabor"], m === "smoke" ? "mode-smoke" : "mode-gabor");
+  $("smoke-ui").style.display = m === "smoke" ? "" : "none";
+  $("gabor-ui").style.display = m === "gabor" ? "" : "none";
+  if (m === "gabor") {
+    if (!gabor) buildClouds();
+    controls.target.set(0, 0, 0);
+    setDistance(+$("s-dist").value);
+  } else {
+    controls.target.set(0, 1.2, 0);
+    camera.position.set(4.2, 2.6, 5.2);
+  }
+  updateSplitLabels();
+}
+function updateSplitLabels() {
+  const show = mode === "smoke" && estimatorView === "split";
+  for (const id of ["split-l", "split-r", "divider"]) $(id).style.display = show ? "block" : "none";
+}
+function setEstimatorView(v) {
+  estimatorView = v;
+  group(["est-naive", "est-jack", "est-split"], v === "naive" ? "est-naive" : v === "jackknife" ? "est-jack" : "est-split");
+  updateSplitLabels();
+}
+function setSource(s) {
+  group(["src-plume", "src-fog", "src-seq"], "src-" + s);
+  if (s === "seq") {
+    if (!sequence) sequence = bakeSmokeSequence({ frames: 12, size: 40, rng: seededRng(11) });
+    smoke.setDensitySequence(sequence, { fps: 10, loop: true });
+  } else {
+    smoke.setProcedural({ shape: s === "fog" ? "fogBank" : "plume", noiseScale: s === "fog" ? 1.1 : 1.6, coverage: s === "fog" ? 0.6 : 0.75 });
+  }
+}
+function setDistance(d) {
+  $("v-dist").textContent = d.toFixed(0);
+  const dir = new THREE.Vector3(0.35, 0.42, 1).normalize();
+  camera.position.copy(controls.target).addScaledVector(dir, d);
+  camera.lookAt(controls.target);
+}
+function applyGaborUi() {
+  if (!gabor) return;
+  for (const v of [gabor, gaussOnly]) {
+    v.setLod({ mode: lodMode, band: 0.5 });
+    v.setSampling({ frequency: { mode: freqSel ? "powerLawCV" : "deterministic", beta: 0.5 }, orientation: { mode: orientSel ? "importance" : "deterministic" } });
+  }
+  group(["lod-off", "lod-smooth", "lod-stoch", "lod-hard"], { off: "lod-off", smooth: "lod-smooth", stochastic: "lod-stoch", hard: "lod-hard" }[lodMode]);
+  $("sel-freq").classList.toggle("active", freqSel);
+  $("sel-orient").classList.toggle("active", orientSel);
+}
+
+$("mode-smoke").onclick = () => setMode("smoke");
+$("mode-gabor").onclick = () => setMode("gabor");
+$("est-naive").onclick = () => setEstimatorView("naive");
+$("est-jack").onclick = () => setEstimatorView("jackknife");
+$("est-split").onclick = () => setEstimatorView("split");
+$("src-plume").onclick = () => setSource("plume");
+$("src-fog").onclick = () => setSource("fog");
+$("src-seq").onclick = () => setSource("seq");
+$("s-steps").oninput = (e) => { $("v-steps").textContent = e.target.value; smoke.setSteps(+e.target.value, +$("s-lsteps").value, +$("s-lsteps").value); };
+$("s-lsteps").oninput = (e) => { $("v-lsteps").textContent = e.target.value; smoke.setSteps(+$("s-steps").value, +e.target.value, +e.target.value); };
+$("s-dens").oninput = (e) => { $("v-dens").textContent = e.target.value; smoke.uniforms.uDensityScale.value = +e.target.value; };
+$("btn-fire").onclick = () => { fireOn = !fireOn; $("btn-fire").classList.toggle("active", fireOn); smoke.setPointLights(fireOn ? [fireLight] : []); };
+$("btn-err").onclick = () => measureError();
+$("btn-is").onclick = () => { smoke.setImportanceSampling(!smoke.importanceSampling); $("btn-is").classList.toggle("active", smoke.importanceSampling); };
+$("lod-off").onclick = () => { lodMode = "off"; applyGaborUi(); };
+$("lod-smooth").onclick = () => { lodMode = "smooth"; applyGaborUi(); };
+$("lod-stoch").onclick = () => { lodMode = "stochastic"; applyGaborUi(); };
+$("lod-hard").onclick = () => { lodMode = "hard"; applyGaborUi(); };
+$("sel-freq").onclick = () => { freqSel = !freqSel; applyGaborUi(); };
+$("sel-orient").onclick = () => { orientSel = !orientSel; applyGaborUi(); };
+$("k-gabor").onclick = () => setKernels("gabor");
+$("k-gauss").onclick = () => setKernels("gauss");
+$("s-dist").oninput = (e) => { flyT = -1; $("btn-fly").classList.remove("active"); setDistance(+e.target.value); };
+$("btn-fly").onclick = () => { flyT = flyT < 0 ? 0 : -1; $("btn-fly").classList.toggle("active", flyT >= 0); };
+$("btn-reseed").onclick = () => { cloudSeed++; buildClouds(); };
+smoke.setPointLights([fireLight]);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Error vs high-sample reference (offscreen, accumulated, same seed sequence)
+// ---------------------------------------------------------------------------------------------------------------
+let errText = "press “error vs reference”";
+function measureError() {
+  const S = 96, FR = QA ? 8 : 24;
+  const rt = new THREE.WebGLRenderTarget(S, S, { type: THREE.FloatType });
+  const buf = new Float32Array(S * S * 4);
+  const steps = [smoke.uniforms.uSteps.value, smoke.uniforms.uLightSteps.value, smoke.uniforms.uMisSteps.value];
+  const est = smoke.uniforms.uEstimator.value;
+  const aspect = camera.aspect;
+  camera.aspect = 1; camera.updateProjectionMatrix();
+  const accumulate = (frames) => {
+    const acc = new Float64Array(S * S * 4);
+    smoke.setDepthTexture(null);
+    for (let f = 0; f < frames; f++) {
+      smoke.update(0);
+      renderer.setRenderTarget(rt);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear();
+      renderer.render(volumeScene, camera);
+      renderer.readRenderTargetPixels(rt, 0, 0, S, S, buf);
+      for (let i = 0; i < buf.length; i++) acc[i] += buf[i] / frames;
+    }
+    smoke.setDepthTexture(opaqueRT.depthTexture);
+    return acc;
+  };
+  smoke.setEstimator("naive");
+  smoke.setSteps(192, 96, 96);
+  const ref = accumulate(FR);
+  const out = {};
+  for (const name of ["naive", "jackknife"]) {
+    smoke.setEstimator(name);
+    smoke.setSteps(...steps);
+    const a = accumulate(FR);
+    let m = 0, b = 0;
+    for (let i = 0; i < S * S; i++) for (let c = 0; c < 3; c++) { m += Math.abs(a[i * 4 + c] - ref[i * 4 + c]); b += a[i * 4 + c] - ref[i * 4 + c]; }
+    out[name] = { mae: m / (S * S * 3), bias: b / (S * S * 3) };
+  }
+  smoke.uniforms.uEstimator.value = est;
+  smoke.uniforms.uLightEstimator.value = est;
+  camera.aspect = aspect; camera.updateProjectionMatrix();
+  renderer.setRenderTarget(null);
+  rt.dispose();
+  errText = `vs 192/96-sample ref (${FR}-frame accum, 96²):\n` +
+    `  naive     MAE <b>${out.naive.mae.toExponential(2)}</b> bias ${out.naive.bias.toExponential(1)}\n` +
+    `  jackknife MAE <b>${out.jackknife.mae.toExponential(2)}</b> bias ${out.jackknife.bias.toExponential(1)}`;
+  window.__EXAMPLE__.lastError = out;
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Frame loop
+// ---------------------------------------------------------------------------------------------------------------
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  const s = renderer.getDrawingBufferSize(new THREE.Vector2());
+  opaqueRT.setSize(s.x, s.y);
+  volumeRT.setSize(s.x, s.y);
+}
+addEventListener("resize", resize);
+resize();
+
+const timer = new THREE.Timer();
+let msAvg = 0, lastT = performance.now();
+const counts = { active: 0, total: 0, gaussians: 0 };
+const size = new THREE.Vector2();
+function renderLayers(opaqueScene, volScene, drawVolume) {
+  renderer.setRenderTarget(opaqueRT);
+  renderer.setClearColor(0x000000, 1);
+  renderer.clear();
+  renderer.render(opaqueScene, camera);
+  renderer.setRenderTarget(volumeRT);
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  drawVolume(volScene);
+  renderer.setRenderTarget(null);
+  composite.render(renderer);
+}
+function renderSmoke(dt) {
+  smoke.update(QA ? 0 : dt);
+  if (fireOn) fireLight.color.setRGB(1.2 + 0.3 * Math.sin(smoke.time * 13), 0.5 + 0.1 * Math.sin(smoke.time * 7), 0.15);
+  renderLayers(scene, volumeScene, (vs) => {
+    if (estimatorView === "split") {
+      size.set(volumeRT.width, volumeRT.height);
+      renderer.setScissorTest(true);
+      renderer.setScissor(0, 0, Math.floor(size.x / 2), size.y);
+      smoke.setEstimator("naive");
+      renderer.render(vs, camera);
+      renderer.setScissor(Math.floor(size.x / 2), 0, size.x - Math.floor(size.x / 2), size.y);
+      smoke.setEstimator("jackknife");
+      renderer.render(vs, camera);
+      renderer.setScissorTest(false);
+    } else {
+      smoke.setEstimator(estimatorView);
+      renderer.render(vs, camera);
+    }
+  });
+}
+function renderGabor(dt) {
+  if (flyT >= 0 && !QA) {
+    flyT += dt;
+    const d = 6 + 150 * (0.5 - 0.5 * Math.cos(flyT * 0.25));
+    $("s-dist").value = d;
+    setDistance(d);
+  }
+  renderer.getDrawingBufferSize(size);
+  activeCloud.update(camera, size.y);
+  renderLayers(skyScene, gaborScene, (vs) => renderer.render(vs, camera));
+  activeCloud.countActiveKernels(camera, size.y, counts);
+}
+function animate() {
+  requestAnimationFrame(animate);
+  timer.update();
+  const dt = Math.min(timer.getDelta(), 0.05);
+  controls.update();
+  if (mode === "smoke") renderSmoke(dt); else renderGabor(dt);
+  const now = performance.now();
+  msAvg += ((now - lastT) - msAvg) * 0.08;
+  lastT = now;
+  if (mode === "smoke") {
+    const seq = smoke.frames && smoke.frames.length > 1 ? `\nsequence frame ${smoke.frameIndex}→${(smoke.frameIndex + 1) % smoke.frames.length} blend ${smoke.uniforms.uBlend.value.toFixed(2)}` : "";
+    $("smoke-stats").innerHTML = `frame ${msAvg.toFixed(1)} ms · view ${smoke.uniforms.uSteps.value} / light ${smoke.uniforms.uLightSteps.value} samples\n` +
+      `jackknife = 2 estimates × ½ samples (equal cost)${seq}\n${errText}`;
+  } else {
+    const which = activeCloud === gabor ? "Gabor field" : "Gaussian base only";
+    $("gabor-stats").innerHTML = `${which} · frame ${msAvg.toFixed(1)} ms\nactive kernels <b>${counts.active}</b> / ${counts.total} (Gaussians ${counts.gaussians})\n` +
+      `pruned by LOD ${(100 * (1 - counts.active / Math.max(1, counts.total))).toFixed(1)}% · grid entries ${activeCloud.cellEntries}`;
+  }
+}
+setEstimatorView("split");
+setMode(params.get("mode") === "gabor" ? "gabor" : "smoke");
+animate();
+
+window.__EXAMPLE__ = {
+  THREE, renderer, scene, camera, controls, smoke, volumeScene, gaborScene,
+  get gabor() { return gabor; }, get gaussOnly() { return gaussOnly; },
+  setMode, setEstimatorView, setSource, setDistance, measureError, counts,
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# Fixtures compared byte for byte: never convert their line endings on checkout or commit.
+tests/fixtures/dxbc/* -text

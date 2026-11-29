@@ -1,0 +1,1535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js Blood Pool Lab — Crouching Tiger Temple Shallow-Water Blood, Reflection &amp; Decals</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top { max-width: calc(100vw - 320px); border-color: rgba(255, 190, 165, 0.14); }
+  .panel { width: 266px; padding: 12px 13px; border-color: rgba(255, 180, 155, 0.14); }
+  .skill-grid { display: grid; grid-template-columns: 1fr; gap: 5px; margin-bottom: 11px; }
+  .skill-btn {
+    appearance: none; display: flex; align-items: center; justify-content: space-between;
+    border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05);
+    color: #f8f4f2; border-radius: 7px; padding: 7px 10px; font: 600 12px/1.3 var(--lab-font);
+    cursor: pointer; transition: all 0.14s; text-align: left;
+  }
+  .skill-btn.slam:hover, .skill-btn.slam.lit { border-color: #ef4444; background: rgba(220, 38, 38, 0.28); }
+  .skill-btn.slash:hover, .skill-btn.slash.lit { border-color: #f59e0b; background: rgba(217, 119, 6, 0.26); }
+  .skill-btn.rain:hover, .skill-btn.rain.lit { border-color: #fb7185; background: rgba(225, 29, 72, 0.28); }
+
+  .seg-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 10px; }
+  .seg-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 10px; }
+  .mini-btn { padding: 6px 6px; font-size: 11px; }
+  .stats { margin: 8px 0 0; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .hint { border-color: rgba(255, 190, 165, 0.12); }
+
+  #debug-wrap {
+    position: fixed; right: 16px; bottom: 14px; z-index: 10; display: none;
+    background: var(--lab-panel); border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 8px; padding: 6px; pointer-events: none;
+  }
+  #debug-wrap.show { display: block; }
+  #debug-label { font-family: var(--lab-mono); font-size: 10px; color: var(--lab-accent-text); margin-bottom: 4px; }
+  #debug-canvas { display: block; width: 208px; height: 156px; image-rendering: pixelated; border-radius: 4px; }
+
+  @media (max-width: 780px), (max-height: 440px) {
+    .hud-top, .hint, .stats, .sec-title, .row, .seg-3, .seg-2 { display: none; }
+    .panel { left: 6px; right: 6px; top: 6px; width: auto; padding: 5px 6px; border-radius: 7px; }
+    .skill-grid { grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 0; }
+    .skill-btn { padding: 5px 4px; font-size: 10px; justify-content: center; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .skill-btn span { overflow: hidden; text-overflow: ellipsis; }
+    .skill-btn kbd { display: none; }
+    #debug-canvas { width: 112px; height: 84px; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div class="hud-top">
+  <h1>卧虎寺血池 · 3A 交互流体与血液实验室</h1>
+  <p>ShallowWater FVM · FreshBlood Diffusion · Planar Mirror · Depth Refraction · Deferred Decals · SkinnedBodyBlood</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">血池互动招式 (Combat Actions)</div>
+  <div class="skill-grid">
+    <button class="skill-btn slam" id="btn-slam" type="button"><span>裂池重砸 · 巨浪 + 漫天血珠</span><kbd>1</kbd></button>
+    <button class="skill-btn slash" id="btn-slash" type="button"><span>旋风血刃 · 击打石虎挂血</span><kbd>2</kbd></button>
+    <button class="skill-btn rain" id="btn-rain" type="button"><span>猩红血雨 · 连续落滴干涉</span><kbd>3</kbd></button>
+  </div>
+
+  <div class="sec-title">氛围预设 (Temple Mood)</div>
+  <div class="seg-3" id="mood-btns">
+    <button class="mini-btn active" data-mood="dusk" type="button">卧虎黄昏</button>
+    <button class="mini-btn" data-mood="moon" type="button">猩红血月</button>
+    <button class="mini-btn" data-mood="ember" type="button">业火祭坛</button>
+  </div>
+
+  <div class="sec-title">左键工具 &amp; 调试透视</div>
+  <div class="seg-2">
+    <button class="mini-btn active" id="mode-wave" type="button">左键：划水造浪</button>
+    <button class="mini-btn" id="mode-blood" type="button">左键：倾泻鲜血</button>
+    <button class="mini-btn active" id="btn-wade" type="button">巡战蹚水：开</button>
+    <button class="mini-btn" id="btn-debug" type="button">纹理透视：关</button>
+  </div>
+
+  <div class="row">
+    <div class="row-head"><span>HDR 辉光强度 (Bloom)</span><span id="v-bloom">0.62</span></div>
+    <input id="s-bloom" type="range" min="0" max="1.4" step="0.02" value="0.62">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>水面波浪阻尼 (Damping)</span><span id="v-damp">0.82</span></div>
+    <input id="s-damp" type="range" min="0.35" max="2.2" step="0.05" value="0.82">
+  </div>
+
+  <div class="seg-2" style="margin-bottom:0">
+    <button class="mini-btn" id="btn-camera" type="button">自动运镜：开</button>
+    <button class="mini-btn" id="btn-reset" type="button">重置血池</button>
+  </div>
+
+  <div class="stats" id="stats"></div>
+</div>
+
+<div class="hint">
+  <b>左键拖动</b> 划水/泼血 · <b>右键拖动</b> 旋转视角 · <b>滚轮</b> 缩放 · <b>WASD</b> 奔跑蹚水 · <b>1 / 2 / 3</b> 释放特效
+</div>
+
+<div id="debug-wrap">
+  <div id="debug-label">ShallowWater RGBA (RG=slope B=foam A=height)</div>
+  <canvas id="debug-canvas" width="128" height="96"></canvas>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import {
+  BloodPool,
+  DeferredBloodStains,
+  SkinnedBodyBlood,
+  makeProceduralWaveTexture,
+} from "3a/3d";
+
+// ============================================================================
+// 1. Renderer, Scene & Procedural Temple PBR Textures (Zero External Assets)
+// ============================================================================
+const app = document.getElementById("app");
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.6));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping; // Handled in our HDR + Bloom + Filmic pass
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x160b09);
+scene.fog = new THREE.FogExp2(0x1b0d0a, 0.022);
+
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 180);
+let camYaw = 0.56, camPitch = 0.41, camDist = 17.2;
+let autoOrbit = true, shakeAmt = 0;
+let isLeftDragging = false, isOrbitDragging = false, lastX = 0, lastY = 0;
+const camTarget = new THREE.Vector3(0, 0.45, -0.4);
+const _camShake = new THREE.Vector3();
+
+function updateCamera(dt) {
+  if (autoOrbit && !isOrbitDragging) camYaw += dt * 0.085;
+  shakeAmt = Math.max(0, shakeAmt - dt * 2.4);
+  const s = shakeAmt * shakeAmt * 0.45;
+  _camShake.set((Math.random() - 0.5) * s, (Math.random() - 0.5) * s * 0.7, (Math.random() - 0.5) * s);
+  camera.position.set(
+    camTarget.x + Math.sin(camYaw) * Math.cos(camPitch) * camDist + _camShake.x,
+    camTarget.y + Math.sin(camPitch) * camDist + _camShake.y,
+    camTarget.z + Math.cos(camYaw) * Math.cos(camPitch) * camDist + _camShake.z,
+  );
+  camera.lookAt(camTarget);
+}
+updateCamera(0);
+
+// Procedural weathered stone tiles (Albedo + Bump + Roughness) via Canvas2D
+function makeStoneTileMaps(size = 512) {
+  const cAlb = document.createElement("canvas");
+  const cBum = document.createElement("canvas");
+  const cRgh = document.createElement("canvas");
+  cAlb.width = cBum.width = cRgh.width = size;
+  cAlb.height = cBum.height = cRgh.height = size;
+  const gA = cAlb.getContext("2d"), gB = cBum.getContext("2d"), gR = cRgh.getContext("2d");
+
+  gA.fillStyle = "#3f342d"; gA.fillRect(0, 0, size, size);
+  gB.fillStyle = "#888888"; gB.fillRect(0, 0, size, size);
+  gR.fillStyle = "#b8b8b8"; gR.fillRect(0, 0, size, size);
+
+  let seed = 1337;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+
+  const cols = 8, rows = 8, tw = size / cols, th = size / rows;
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * (tw * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const x = c * tw + off, y = r * th;
+      const shade = 48 + Math.floor(rnd() * 30);
+      const warm = Math.floor(rnd() * 14);
+      gA.fillStyle = `rgb(${shade + warm + 8},${shade + warm * 0.4},${shade - 4})`;
+      gA.fillRect(x + 2, y + 2, tw - 4, th - 4);
+
+      const bh = 135 + Math.floor(rnd() * 75);
+      gB.fillStyle = `rgb(${bh},${bh},${bh})`;
+      gB.fillRect(x + 3, y + 3, tw - 6, th - 6);
+
+      const rg = 135 + Math.floor(rnd() * 80);
+      gR.fillStyle = `rgb(${rg},${rg},${rg})`;
+      gR.fillRect(x + 2, y + 2, tw - 4, th - 4);
+
+      // Subtle cracks & aged crimson stain hints in seams
+      gA.strokeStyle = "rgba(28, 12, 10, 0.55)";
+      gA.lineWidth = 2.2;
+      gA.strokeRect(x + 1, y + 1, tw - 2, th - 2);
+      gB.strokeStyle = "#1c1c1c";
+      gB.lineWidth = 3;
+      gB.strokeRect(x + 1, y + 1, tw - 2, th - 2);
+    }
+  }
+  // Fine surface pitting noise
+  for (let i = 0; i < 4500; i++) {
+    const px = rnd() * size, py = rnd() * size, rad = 0.6 + rnd() * 2.2;
+    const dark = rnd() > 0.45;
+    gA.fillStyle = dark ? "rgba(18,12,10,0.2)" : "rgba(110,92,78,0.16)";
+    gA.fillRect(px, py, rad, rad);
+    gB.fillStyle = dark ? "rgba(30,30,30,0.28)" : "rgba(230,230,230,0.22)";
+    gB.fillRect(px, py, rad, rad);
+  }
+
+  const wrap = (canvas, isColor) => {
+    const t = new THREE.CanvasTexture(canvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(5, 5);
+    t.anisotropy = 4;
+    if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  return { map: wrap(cAlb, true), bumpMap: wrap(cBum, false), roughnessMap: wrap(cRgh, false) };
+}
+
+function makeLacquerPillarMap(size = 256) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 0, size);
+  grad.addColorStop(0, "#5e1d18");
+  grad.addColorStop(0.65, "#421411");
+  grad.addColorStop(1, "#210c0a");
+  g.fillStyle = grad; g.fillRect(0, 0, size, size);
+  let seed = 42;
+  const rnd = () => { seed = (seed * 48271) % 2147483647; return (seed - 1) / 2147483646; };
+  for (let i = 0; i < 900; i++) {
+    const x = rnd() * size, y = rnd() * size;
+    g.fillStyle = rnd() > 0.3 ? "rgba(15,8,7,0.26)" : "rgba(155,75,45,0.15)";
+    g.fillRect(x, y, 2 + rnd() * 5, 10 + rnd() * 28);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const stoneMaps = makeStoneTileMaps(512);
+const pillarMap = makeLacquerPillarMap(256);
+
+// ============================================================================
+// 2. Mood Presets & Lighting (Dusk / Crimson Moon / Ember Altar)
+// ============================================================================
+const MOODS = {
+  dusk: {
+    bg: 0x1a0c09, fog: 0x200f0b, fogDensity: 0.021,
+    skyTop: [0.34, 0.16, 0.11], skyMid: [0.68, 0.31, 0.16], skyBot: [0.12, 0.05, 0.04],
+    sunColor: 0xffa86a, sunIntensity: 2.8, sunPos: [14, 15, -18],
+    hemiSky: 0xd48d68, hemiGround: 0x28100d, hemiIntensity: 0.65,
+    moonColor: 0xff6e3a, moonEmissive: 4.5, shaftColor: 0xff8b4a, shaftOpacity: 0.095,
+    brazierColor: 0xff7b29, brazierIntensity: 18,
+    exposure: 1.08,
+  },
+  moon: {
+    bg: 0x0b070c, fog: 0x13080e, fogDensity: 0.024,
+    skyTop: [0.06, 0.06, 0.14], skyMid: [0.36, 0.07, 0.10], skyBot: [0.07, 0.02, 0.03],
+    sunColor: 0xff4c58, sunIntensity: 2.3, sunPos: [-4, 14, -22],
+    hemiSky: 0x6c6fa8, hemiGround: 0x2a080c, hemiIntensity: 0.55,
+    moonColor: 0xff2236, moonEmissive: 6.2, shaftColor: 0xff3b52, shaftOpacity: 0.11,
+    brazierColor: 0xff6b26, brazierIntensity: 22,
+    exposure: 1.12,
+  },
+  ember: {
+    bg: 0x140705, fog: 0x1e0905, fogDensity: 0.019,
+    skyTop: [0.22, 0.07, 0.05], skyMid: [0.78, 0.25, 0.08], skyBot: [0.18, 0.05, 0.02],
+    sunColor: 0xff8c38, sunIntensity: 3.1, sunPos: [10, 12, -16],
+    hemiSky: 0xff9b54, hemiGround: 0x350e08, hemiIntensity: 0.72,
+    moonColor: 0xffa438, moonEmissive: 5.5, shaftColor: 0xff983c, shaftOpacity: 0.12,
+    brazierColor: 0xff8f24, brazierIntensity: 28,
+    exposure: 1.15,
+  },
+};
+
+const envUniforms = {
+  uTop: { value: new THREE.Color() },
+  uMid: { value: new THREE.Color() },
+  uBot: { value: new THREE.Color() },
+};
+const envScene = new THREE.Scene();
+const envSphere = new THREE.Mesh(
+  new THREE.SphereGeometry(12, 24, 12),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: envUniforms,
+    vertexShader: "varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }",
+    fragmentShader: `
+      uniform vec3 uTop, uMid, uBot;
+      varying vec3 vP;
+      void main() {
+        vec3 d = normalize(vP);
+        float h = d.y;
+        vec3 col = h > 0.0 ? mix(uMid, uTop, pow(h, 0.55)) : mix(uMid, uBot, pow(-h, 0.45));
+        // Horizon sunset / blood-moon glow reflected in pool
+        float sunGlow = pow(max(0.0, dot(d, normalize(vec3(0.0, 0.34, -0.94)))), 18.0);
+        col += uMid * sunGlow * 2.2;
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  }),
+);
+envScene.add(envSphere);
+
+// Visible sky dome inside main scene (also enabled on reflection layer 3!)
+const skyDome = new THREE.Mesh(
+  new THREE.SphereGeometry(95, 32, 16),
+  envSphere.material,
+);
+skyDome.layers.enable(3);
+scene.add(skyDome);
+
+const sun = new THREE.DirectionalLight(0xffa86a, 2.8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 2, far: 65 });
+sun.shadow.bias = -0.00045;
+sun.layers.enable(3);
+scene.add(sun);
+
+const hemi = new THREE.HemisphereLight(0xd48d68, 0x28100d, 0.65);
+hemi.layers.enable(3);
+scene.add(hemi);
+
+// Dramatic glowing Blood Moon / Setting Sun orb hanging behind the temple archway
+const moonMat = new THREE.MeshBasicMaterial({ color: 0xff6e3a, fog: false });
+const moonOrb = new THREE.Mesh(new THREE.SphereGeometry(4.4, 28, 20), moonMat);
+moonOrb.position.set(0, 12.2, -34);
+moonOrb.layers.enable(3);
+scene.add(moonOrb);
+
+// Soft halo sprite around the blood moon
+function makeRadialGlowTex(inner, mid, outer) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const gr = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+  gr.addColorStop(0, inner);
+  gr.addColorStop(0.35, mid);
+  gr.addColorStop(1, outer);
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const glowTex = makeRadialGlowTex("rgba(255,230,190,1)", "rgba(255,85,40,0.42)", "rgba(0,0,0,0)");
+const moonHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTex, color: 0xff4428, transparent: true, opacity: 0.72,
+  blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+}));
+moonHalo.position.copy(moonOrb.position);
+moonHalo.scale.set(22, 22, 1);
+moonHalo.layers.enable(3);
+scene.add(moonHalo);
+
+// ============================================================================
+// 3. Analytic Temple Courtyard Floor & Submerged Obstacles
+// ============================================================================
+const POOL_Y = 0.0;
+const OBSTACLES = [
+  { x: -3.5, z: -1.7, r: 1.32, h: 0.62, kind: "stele" },
+  { x: 3.4, z: 2.0, r: 1.15, h: 0.44, kind: "rock" },
+  { x: -2.4, z: 3.2, r: 0.85, h: 0.34, kind: "rock" },
+];
+
+function floorHeightAt(x, z) {
+  const ax = Math.abs(x), az = Math.abs(z);
+  const edge = Math.max(ax - 7.35, az - 5.75);
+  let y = -0.44 + 0.09 * Math.exp(-(x * x + z * z) / 28);
+  // Subtle uneven temple floor slabs underwater
+  y += 0.03 * Math.sin(x * 0.9) * Math.cos(z * 0.85);
+  if (edge > 0) {
+    const t = Math.min(1, edge / 0.88);
+    y = THREE.MathUtils.lerp(y, 0.34, t * t * (3 - 2 * t));
+    if (edge > 1.75) {
+      const t2 = Math.min(1, (edge - 1.75) / 0.55);
+      y += 0.26 * t2 * t2 * (3 - 2 * t2);
+    }
+  }
+  for (const s of OBSTACLES) {
+    const d = Math.hypot(x - s.x, z - s.z);
+    if (d < s.r) {
+      const k = 1 - d / s.r;
+      y = Math.max(y, -0.44 + (s.h + 0.44) * Math.sqrt(k));
+    }
+  }
+  return y;
+}
+
+function sampleGround(x, z) {
+  const e = 0.08;
+  const h = floorHeightAt(x, z);
+  const hx = floorHeightAt(x + e, z) - floorHeightAt(x - e, z);
+  const hz = floorHeightAt(x, z + e) - floorHeightAt(x, z - e);
+  return {
+    point: new THREE.Vector3(x, h, z),
+    normal: new THREE.Vector3(-hx / (2 * e), 1, -hz / (2 * e)).normalize(),
+  };
+}
+
+// High-res displaced temple floor mesh with wetness darkening near POOL_Y
+const floorGeo = new THREE.PlaneGeometry(28, 24, 150, 128);
+floorGeo.rotateX(-Math.PI / 2);
+const posAttr = floorGeo.attributes.position;
+const colArr = new Float32Array(posAttr.count * 3);
+for (let i = 0; i < posAttr.count; i++) {
+  const x = posAttr.getX(i), z = posAttr.getZ(i);
+  const y = floorHeightAt(x, z);
+  posAttr.setY(i, y);
+  // Wet rim darkening & blood-soaked patina right around POOL_Y
+  const wet = THREE.MathUtils.clamp((0.28 - y) / 0.34, 0, 1);
+  const sub = THREE.MathUtils.clamp((-0.02 - y) / 0.35, 0, 1);
+  colArr[i * 3]     = THREE.MathUtils.lerp(0.86, 0.36, wet) + sub * 0.06;
+  colArr[i * 3 + 1] = THREE.MathUtils.lerp(0.79, 0.20, wet) - sub * 0.05;
+  colArr[i * 3 + 2] = THREE.MathUtils.lerp(0.72, 0.17, wet) - sub * 0.04;
+}
+floorGeo.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
+floorGeo.computeVertexNormals();
+
+const floorMat = new THREE.MeshStandardMaterial({
+  map: stoneMaps.map,
+  bumpMap: stoneMaps.bumpMap,
+  bumpScale: 0.045,
+  roughnessMap: stoneMaps.roughnessMap,
+  roughness: 0.62,
+  metalness: 0.06,
+  vertexColors: true,
+});
+const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+floorMesh.receiveShadow = true;
+floorMesh.layers.enable(3);
+scene.add(floorMesh);
+
+// Architectural props (pillars, temple gate, steles, bronze braziers) — all reflected in pool!
+const stoneArchMat = new THREE.MeshStandardMaterial({
+  map: stoneMaps.map, bumpMap: stoneMaps.bumpMap, bumpScale: 0.03,
+  color: 0x76645a, roughness: 0.78, metalness: 0.06,
+});
+const lacquerMat = new THREE.MeshStandardMaterial({
+  map: pillarMap, color: 0xc95a4b, roughness: 0.48, metalness: 0.12,
+});
+const bronzeMat = new THREE.MeshStandardMaterial({
+  color: 0x5c4738, roughness: 0.36, metalness: 0.78,
+});
+const goldTrimMat = new THREE.MeshStandardMaterial({
+  color: 0xd99e44, roughness: 0.28, metalness: 0.85,
+});
+
+function addReflected(obj) {
+  obj.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.layers.enable(3);
+    }
+  });
+  scene.add(obj);
+}
+
+// 6 crimson temple pillars flanking the courtyard + back archway gate
+const pillarCoords = [
+  [-9.0, -7.2], [9.0, -7.2],
+  [-9.0,  0.0], [9.0,  0.0],
+  [-9.0,  7.2], [9.0,  7.2],
+];
+for (const [px, pz] of pillarCoords) {
+  const g = new THREE.Group();
+  const baseY = floorHeightAt(px, pz);
+  g.position.set(px, baseY, pz);
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.55, 1.45), stoneArchMat);
+  plinth.position.y = 0.27;
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.66, 0.28, 16), stoneArchMat);
+  ring.position.y = 0.66;
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 8.2, 20), lacquerMat);
+  shaft.position.y = 4.8;
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.45, 0.22, 16), goldTrimMat);
+  collar.position.y = 8.4;
+  g.add(plinth, ring, shaft, collar);
+  addReflected(g);
+}
+
+// Grand Crouching Tiger archway / torii-style temple gate framing the blood moon
+{
+  const gate = new THREE.Group();
+  gate.position.set(0, 0.45, -9.8);
+  const leftPost = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.52, 9.6, 20), lacquerMat);
+  leftPost.position.set(-4.8, 4.8, 0);
+  const rightPost = leftPost.clone();
+  rightPost.position.x = 4.8;
+  const lowerBeam = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.55, 0.62), lacquerMat);
+  lowerBeam.position.set(0, 7.6, 0);
+  const upperRoof = new THREE.Mesh(new THREE.BoxGeometry(14.6, 0.85, 1.5), stoneArchMat);
+  upperRoof.position.set(0, 9.4, 0);
+  const ridge = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.28, 0.65), goldTrimMat);
+  ridge.position.set(0, 9.95, 0);
+  // Plaque in the center of the archway
+  const plaque = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.15, 0.24), bronzeMat);
+  plaque.position.set(0, 8.45, 0.34);
+  const plaqueRim = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.32, 0.16), goldTrimMat);
+  plaqueRim.position.set(0, 8.45, 0.26);
+  gate.add(leftPost, rightPost, lowerBeam, upperRoof, ridge, plaque, plaqueRim);
+  addReflected(gate);
+}
+
+// Broken stone stele standing in the left obstacle of the blood pool
+{
+  const stele = new THREE.Group();
+  stele.position.set(-3.5, 0.2, -1.7);
+  stele.rotation.set(0.06, 0.45, -0.09);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.92, 2.35, 0.36), stoneArchMat);
+  body.position.y = 1.05;
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.72, 0.55, 4), stoneArchMat);
+  cap.rotation.y = Math.PI / 4;
+  cap.position.y = 2.45;
+  // Glowing crimson carved sigil strip on the stele face (looks awesome reflected in blood!)
+  const sigil = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.22, 1.35),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.38, 0.18), side: THREE.DoubleSide }),
+  );
+  sigil.position.set(0, 1.12, 0.19);
+  stele.add(body, cap, sigil);
+  addReflected(stele);
+}
+
+// 4 Flaming Bronze Braziers at the pool corners (animated procedural shader fire + flickering lights!)
+const braziers = [];
+const brazierCoords = [[-7.6, -6.1], [7.6, -6.1], [-7.6, 6.1], [7.6, 6.1]];
+const fireTimeU = { value: 0 };
+const fireShaderMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: fireTimeU },
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  vertexShader: /* glsl */ `
+    uniform float uTime;
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      vec3 p = position;
+      float sway = sin(uTime * 6.5 + uv.y * 5.0 + modelMatrix[3].x) * 0.14 * uv.y * uv.y;
+      p.x += sway;
+      p.z += cos(uTime * 5.3 + uv.y * 4.5 + modelMatrix[3].z) * 0.11 * uv.y * uv.y;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform float uTime;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                 mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    float fbm(vec2 p) {
+      return vnoise(p) * 0.55 + vnoise(p * 2.07 + 3.1) * 0.30 + vnoise(p * 4.13 - 1.7) * 0.15;
+    }
+    void main() {
+      vec2 uv = vUv;
+      float cx = (uv.x - 0.5) * 2.0;
+      float n = fbm(vec2(uv.x * 3.6, uv.y * 3.2 - uTime * 3.8));
+      float n2 = fbm(vec2(uv.x * 6.5 + 1.4, uv.y * 5.5 - uTime * 6.2));
+      float width = mix(0.88, 0.08, pow(uv.y, 0.78));
+      float dist = abs(cx + (n - 0.5) * 0.55 * uv.y) / max(0.05, width);
+      float body = smoothstep(1.05, 0.18, dist) * smoothstep(0.0, 0.14, uv.y) * smoothstep(1.0, 0.32, uv.y + (n2 - 0.5) * 0.42);
+      float intensity = body * (0.75 + 0.55 * n);
+      if (intensity < 0.02) discard;
+      vec3 col = mix(vec3(1.8, 0.16, 0.02), vec3(3.6, 1.05, 0.15), smoothstep(0.15, 0.65, intensity));
+      col = mix(col, vec3(5.5, 3.8, 1.6), smoothstep(0.62, 0.98, intensity * (1.0 - uv.y * 0.55)));
+      gl_FragColor = vec4(col * intensity, intensity);
+    }`,
+});
+
+for (let i = 0; i < brazierCoords.length; i++) {
+  const [bx, bz] = brazierCoords[i];
+  const by = floorHeightAt(bx, bz);
+  const g = new THREE.Group();
+  g.position.set(bx, by, bz);
+
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.64, 0.9, 8), stoneArchMat);
+  ped.position.y = 0.45;
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.42, 0.52, 12), bronzeMat);
+  bowl.position.y = 1.14;
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.07, 8, 16), goldTrimMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 1.38;
+  const coal = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.68, 0.55, 0.12, 12),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.45, 0.08) }),
+  );
+  coal.position.y = 1.34;
+  g.add(ped, bowl, rim, coal);
+
+  // 3 crossed curved flame sheets for lush 360-degree animated brazier fire
+  const flameGroup = new THREE.Group();
+  flameGroup.position.y = 1.34;
+  const sheetGeo = new THREE.PlaneGeometry(1.32, 1.95, 4, 8);
+  sheetGeo.translate(0, 0.92, 0);
+  for (let s = 0; s < 3; s++) {
+    const sh = new THREE.Mesh(sheetGeo, fireShaderMat);
+    sh.rotation.y = (s * Math.PI) / 3 + i * 0.4;
+    flameGroup.add(sh);
+  }
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color: 0xff6e20, transparent: true, opacity: 0.58,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  halo.position.y = 1.95;
+  halo.scale.set(3.8, 3.8, 1);
+  g.add(flameGroup, halo);
+  addReflected(g);
+
+  const light = new THREE.PointLight(0xff7b29, 18, 19, 1.55);
+  light.position.set(bx, by + 2.35, bz);
+  light.layers.enable(3);
+  scene.add(light);
+
+  braziers.push({ pos: new THREE.Vector3(bx, by + 1.6, bz), flame: flameGroup, halo, light, phase: i * 1.73 });
+}
+
+// Volumetric slanted god-ray shafts with soft Fresnel edge & ground fade (zero hard circular cutoffs)
+const shaftUniforms = {
+  uColor: { value: new THREE.Color(0xff8b4a) },
+  uOpacity: { value: 0.14 },
+  uTime: fireTimeU,
+};
+const shaftMat = new THREE.ShaderMaterial({
+  uniforms: shaftUniforms,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    varying vec3 vNormalW, vPosW;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vPosW = wp.xyz;
+      vNormalW = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform vec3 uColor;
+    uniform float uOpacity, uTime;
+    varying vec2 vUv;
+    varying vec3 vNormalW, vPosW;
+    void main() {
+      vec3 V = normalize(cameraPosition - vPosW);
+      float edge = pow(abs(dot(normalize(vNormalW), V)), 2.4);
+      float vertical = smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
+      float streaks = 0.72 + 0.28 * sin(vUv.x * 25.13 + uTime * 0.45) * sin(vUv.y * 6.0 - uTime * 0.35);
+      float a = edge * vertical * streaks * uOpacity;
+      if (a < 0.002) discard;
+      gl_FragColor = vec4(uColor * a, a);
+    }`,
+});
+const shafts = [];
+for (let i = 0; i < 3; i++) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(1.1 + i * 0.35, 3.8 + i * 0.6, 20, 24, 1, true), shaftMat);
+  m.position.set(-2.4 + i * 3.1, 6.8, -3.2 + i * 1.1);
+  m.rotation.set(0.32, 0, -0.24);
+  scene.add(m);
+  shafts.push(m);
+}
+
+// ============================================================================
+// 4. Skinned Boss Sentinel (Live Demo of 3a/3d SkinnedBodyBlood!)
+// ============================================================================
+function buildSkinnedSentinel() {
+  // Smooth torso/pillar skinned mesh with 2 bones (root + upper sway) so SkinnedBodyBlood visibly rides bone deformation
+  const geo = new THREE.CylinderGeometry(0.72, 0.92, 2.75, 28, 20, false);
+  geo.translate(0, 1.375, 0);
+  const count = geo.attributes.position.count;
+  const skinIdx = new Uint16Array(count * 4);
+  const skinWgt = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const y = geo.attributes.position.getY(i);
+    const t = THREE.MathUtils.clamp((y - 0.5) / 1.8, 0, 1);
+    const w1 = t * t * (3 - 2 * t);
+    skinIdx[i * 4] = 0; skinIdx[i * 4 + 1] = 1;
+    skinWgt[i * 4] = 1 - w1; skinWgt[i * 4 + 1] = w1;
+  }
+  geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIdx, 4));
+  geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(skinWgt, 4));
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    name: "Sentinel_Body_Skin",
+    map: stoneMaps.map,
+    bumpMap: stoneMaps.bumpMap,
+    bumpScale: 0.025,
+    color: 0xb99d88,
+    roughness: 0.52,
+    metalness: 0.14,
+  });
+
+  const rootBone = new THREE.Bone();
+  const upperBone = new THREE.Bone();
+  upperBone.position.set(0, 1.2, 0);
+  rootBone.add(upperBone);
+
+  const skinned = new THREE.SkinnedMesh(geo, bodyMat);
+  skinned.castShadow = true;
+  skinned.receiveShadow = true;
+  skinned.layers.enable(3);
+  skinned.add(rootBone);
+  const skeleton = new THREE.Skeleton([rootBone, upperBone]);
+  skinned.bind(skeleton);
+
+  // Crowned tiger-sentinel shoulders & glowing eyes attached to upperBone
+  const pauldronL = new THREE.Mesh(new THREE.SphereGeometry(0.48, 16, 12), bronzeMat);
+  pauldronL.position.set(-0.88, 1.15, 0);
+  const pauldronR = pauldronL.clone(); pauldronR.position.x = 0.88;
+  const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.56, 1), bodyMat);
+  head.position.set(0, 1.88, 0.08);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4.5, 0.85, 0.2) });
+  const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), eyeMat);
+  eyeL.position.set(-0.2, 1.94, 0.52);
+  const eyeR = eyeL.clone(); eyeR.position.x = 0.2;
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.4, 0.42), bronzeMat);
+  blade.position.set(1.18, 0.85, 0.45);
+  blade.rotation.set(0.25, 0.1, -0.18);
+  upperBone.add(pauldronL, pauldronR, head, eyeL, eyeR, blade);
+
+  const group = new THREE.Group();
+  group.add(skinned);
+  group.position.set(2.85, floorHeightAt(2.85, -1.65) - 0.05, -1.65);
+  group.rotation.y = -0.52;
+  group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.layers.enable(3); } });
+  scene.add(group);
+  group.updateMatrixWorld(true);
+
+  return { group, skinned, upperBone, hitFlash: 0 };
+}
+
+const sentinel = buildSkinnedSentinel();
+
+// ============================================================================
+// 5. Destined Hero Silhouette (Cloak + Glowing Golden Staff)
+// ============================================================================
+const hero = new THREE.Group();
+const heroArmorMat = new THREE.MeshStandardMaterial({ color: 0x3b2c23, roughness: 0.42, metalness: 0.55 });
+const heroGoldMat = new THREE.MeshStandardMaterial({ color: 0xe3a83d, roughness: 0.26, metalness: 0.88 });
+const heroCloakMat = new THREE.MeshStandardMaterial({ color: 0x7b1714, roughness: 0.72, side: THREE.DoubleSide });
+
+const hBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.88, 10, 16), heroArmorMat);
+hBody.position.y = 0.92;
+const hHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), new THREE.MeshStandardMaterial({ color: 0xcfa987, roughness: 0.55 }));
+hHead.position.y = 1.68;
+const hCirclet = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.032, 8, 20), heroGoldMat);
+hCirclet.rotation.x = Math.PI / 2; hCirclet.position.y = 1.78;
+const hShoulderL = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), heroGoldMat);
+hShoulderL.position.set(-0.36, 1.32, 0);
+const hShoulderR = hShoulderL.clone(); hShoulderR.position.x = 0.36;
+const hCloak = new THREE.Mesh(new THREE.ConeGeometry(0.56, 1.25, 10, 1, true, Math.PI * 0.65, Math.PI * 0.7), heroCloakMat);
+hCloak.position.set(0, 0.95, -0.08);
+hCloak.rotation.x = 0.22;
+
+// Golden Staff pivot for slam & spin animations
+const staffPivot = new THREE.Group();
+staffPivot.position.set(0.45, 1.15, 0.15);
+const staffShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 2.35, 10), lacquerMat);
+const staffTipA = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.42, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 2.2, 0.45) }));
+staffTipA.position.y = 1.05;
+const staffTipB = staffTipA.clone(); staffTipB.position.y = -1.05;
+staffPivot.add(staffShaft, staffTipA, staffTipB);
+staffPivot.rotation.set(0.32, 0, -0.35);
+
+hero.add(hBody, hHead, hCirclet, hShoulderL, hShoulderR, hCloak, staffPivot);
+hero.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.layers.enable(3); } });
+hero.position.set(-1.6, floorHeightAt(-1.6, 0.9), 0.9);
+scene.add(hero);
+
+const bodyBlood = new SkinnedBodyBlood(sentinel.group, {
+  max: 8,
+  mobile: true,
+  bodyMaterialPattern: /Sentinel_Body_Skin/i,
+  furMaterialPattern: null,
+  getAttackerPosition: () => hero.position,
+});
+
+// ============================================================================
+// 6. HDR Offscreen Frame + Selective Bloom + ACES Filmic + Vignette Composite
+// ============================================================================
+const glCtx = renderer.getContext();
+const rtType = (glCtx.getExtension("EXT_color_buffer_float") || glCtx.getExtension("EXT_color_buffer_half_float")) ? THREE.HalfFloatType : THREE.UnsignedByteType;
+const initW = Math.max(1, innerWidth), initH = Math.max(1, innerHeight);
+const makeTarget = () => new THREE.WebGLRenderTarget(initW, initH, {
+  type: rtType,
+  depthTexture: new THREE.DepthTexture(initW, initH, THREE.UnsignedIntType),
+  depthBuffer: true,
+  stencilBuffer: false,
+});
+const mainTarget = makeTarget();
+const snapTarget = makeTarget();
+
+const waterFrame = {
+  snapshot: snapTarget,
+  size: new THREE.Vector2(1, 1),
+  ready: { value: 0 },
+  capture(r) {
+    r.initRenderTarget(snapTarget);
+    try {
+      r.copyTextureToTexture(mainTarget.texture, snapTarget.texture);
+      r.copyTextureToTexture(mainTarget.depthTexture, snapTarget.depthTexture);
+      this.ready.value = 1;
+    } finally {
+      r.setRenderTarget(mainTarget);
+    }
+  },
+};
+
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: {
+    tSrc: { value: mainTarget.texture },
+    uTexel: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+    uBloom: { value: 0.62 },
+    uExposure: { value: 1.08 },
+  },
+  vertexShader: "varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,0.0,1.0); }",
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tSrc;
+    uniform vec2 uTexel;
+    uniform float uBloom, uExposure;
+    varying vec2 vUv;
+
+    vec3 bright(vec3 c) {
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      float knee = smoothstep(0.85, 2.2, lum);
+      return c * knee;
+    }
+    vec3 aces(vec3 x) {
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+    void main() {
+      vec3 base = texture2D(tSrc, vUv).rgb;
+      // 2-ring wide HDR glow sampling for braziers, blood moon & staff flashes
+      vec3 b = vec3(0.0);
+      vec2 o1 = uTexel * 3.5;
+      vec2 o2 = uTexel * 8.5;
+      b += bright(texture2D(tSrc, vUv + vec2( o1.x,  0.0 )).rgb);
+      b += bright(texture2D(tSrc, vUv + vec2(-o1.x,  0.0 )).rgb);
+      b += bright(texture2D(tSrc, vUv + vec2( 0.0 ,  o1.y)).rgb);
+      b += bright(texture2D(tSrc, vUv + vec2( 0.0 , -o1.y)).rgb);
+      b += bright(texture2D(tSrc, vUv + vec2( o2.x,  o2.y)).rgb) * 0.75;
+      b += bright(texture2D(tSrc, vUv + vec2(-o2.x,  o2.y)).rgb) * 0.75;
+      b += bright(texture2D(tSrc, vUv + vec2( o2.x, -o2.y)).rgb) * 0.75;
+      b += bright(texture2D(tSrc, vUv + vec2(-o2.x, -o2.y)).rgb) * 0.75;
+      b *= (1.0 / 7.0);
+
+      vec3 hdr = (base + b * uBloom) * uExposure;
+      vec3 col = aces(hdr);
+      // Warm cinematic contrast & subtle vignette
+      vec2 d = vUv - 0.5;
+      col *= 1.0 - dot(d, d) * 0.42;
+      gl_FragColor = vec4(pow(max(col, 0.0), vec3(1.0 / 2.2)), 1.0);
+    }`,
+  depthTest: false,
+  depthWrite: false,
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+// ============================================================================
+// 7. Instantiate 3a/3d BloodPool + DeferredBloodStains (Exact 1:1 Algorithm)
+// ============================================================================
+const pool = new BloodPool({
+  scene,
+  renderer,
+  boundsMin: [-8.6, -6.9],
+  boundsMax: [8.6, 6.9],
+  height: POOL_Y,
+  cols: 144,
+  rows: 108,
+  sampleGround,
+  waterFrame,
+  waveTexture: makeProceduralWaveTexture(256),
+  reflection: true,
+  reflectionThrottleMs: 33, // Extra-smooth reflection for showcase
+  shaderOptions: {
+    // Richer crimson blood optics tuned to pop against firelight & blood moon
+    bodyColorA: [0.055, 0.008, 0.006],
+    bodyColorB: [0.22, 0.018, 0.012],
+    freshBlood: [0.42, 0.016, 0.012],
+    extinction: [4.8, 13.5, 17.5],
+    floaterTint: [0.30, 0.065, 0.032],
+    floaterOpacity: 0.78,
+  },
+});
+pool.simulation.damping = 0.82;
+
+const stains = new DeferredBloodStains({
+  scene,
+  camera,
+  waterFrame,
+  sampleGround,
+  bloodPool: pool,
+  max: 72,
+});
+
+// ============================================================================
+// 8. 3D Ballistic Blood Droplets, Soft Shader Shockwave & Floating Embers
+// ============================================================================
+const MAX_DROPS = 320;
+const dropGeo = new THREE.SphereGeometry(0.044, 7, 6);
+const dropMat = new THREE.MeshStandardMaterial({
+  color: 0x6b0608, emissive: 0x260203, emissiveIntensity: 0.55,
+  roughness: 0.05, metalness: 0.08,
+});
+const dropMesh = new THREE.InstancedMesh(dropGeo, dropMat, MAX_DROPS);
+dropMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+dropMesh.frustumCulled = false;
+scene.add(dropMesh);
+
+const drops = Array.from({ length: MAX_DROPS }, () => ({
+  active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+  scale: 1, stainPower: 0.65,
+}));
+let dropCursor = 0;
+const _mat4 = new THREE.Matrix4(), _quat = new THREE.Quaternion(), _scl = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _vDir = new THREE.Vector3();
+
+function spawnDroplet(x, y, z, vx, vy, vz, scale = 1, stainPower = 0.65) {
+  const d = drops[dropCursor];
+  dropCursor = (dropCursor + 1) % MAX_DROPS;
+  d.active = true;
+  d.pos.set(x, y, z);
+  d.vel.set(vx, vy, vz);
+  d.scale = scale;
+  d.stainPower = stainPower;
+}
+
+function updateDroplets(dt) {
+  let count = 0;
+  for (let i = 0; i < MAX_DROPS; i++) {
+    const d = drops[i];
+    if (!d.active) continue;
+    d.vel.y -= 16.5 * dt;
+    d.vel.multiplyScalar(Math.exp(-0.35 * dt));
+    d.pos.addScaledVector(d.vel, dt);
+
+    const floorY = floorHeightAt(d.pos.x, d.pos.z);
+    const inPool = pool.surfaceAt(d.pos) != null;
+    const hitY = inPool ? POOL_Y : floorY;
+    if (d.pos.y <= hitY + 0.02) {
+      d.active = false;
+      if (inPool) {
+        pool.disturb(d.pos, Math.min(0.85, 0.22 * d.scale));
+        pool.addBlood(0.32 * d.stainPower, d.pos, 0.34 + 0.22 * d.scale);
+      } else {
+        stains.land(d.pos, 0.28 + 0.32 * d.scale, d.stainPower);
+      }
+      continue;
+    }
+
+    const spd = d.vel.length();
+    if (spd > 0.05) {
+      _vDir.copy(d.vel).divideScalar(spd);
+      _quat.setFromUnitVectors(_up, _vDir);
+    } else {
+      _quat.identity();
+    }
+    const stretch = 1.0 + Math.min(3.4, spd * 0.28);
+    _scl.set(d.scale * 0.56, d.scale * stretch, d.scale * 0.56);
+    _mat4.compose(d.pos, _quat, _scl);
+    dropMesh.setMatrixAt(count++, _mat4);
+  }
+  dropMesh.count = count;
+  dropMesh.instanceMatrix.needsUpdate = true;
+}
+
+// Pre-allocated pool of 6 feathered noisy shockwave rings (zero runtime ShaderMaterial creation!)
+const RING_POOL_SIZE = 6;
+const ringGeo = new THREE.PlaneGeometry(2, 2);
+ringGeo.rotateX(-Math.PI / 2);
+const RING_VERT = "varying vec2 vUv; void main(){ vUv=uv*2.0-1.0; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }";
+const RING_FRAG = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uProg, uSeed;
+  varying vec2 vUv;
+  void main() {
+    float r = length(vUv);
+    if (r > 1.0) discard;
+    float a = atan(vUv.y, vUv.x);
+    float noise = 0.5 + 0.3 * sin(a * 9.0 + uSeed) + 0.2 * cos(a * 17.0 - uSeed * 1.7 + uProg * 6.0);
+    float center = 0.80 - uProg * 0.05;
+    float width = mix(0.22, 0.09, uProg);
+    float band = exp(-pow((r - center) / width, 2.0));
+    float crisp = smoothstep(0.32, 0.92, noise);
+    float fade = pow(1.0 - uProg, 1.55);
+    float alpha = band * (0.45 + 0.55 * crisp) * fade * 0.72;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(uColor * alpha, alpha);
+  }`;
+const rings = Array.from({ length: RING_POOL_SIZE }, () => {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xff3624).multiplyScalar(2.6) },
+      uProg: { value: 1 },
+      uSeed: { value: 0 },
+    },
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: RING_VERT,
+    fragmentShader: RING_FRAG,
+  });
+  const mesh = new THREE.Mesh(ringGeo, mat);
+  mesh.visible = false;
+  scene.add(mesh);
+  return { active: false, mesh, mat, t: 0, dur: 0.65, maxR: 6.8 };
+});
+let ringCursor = 0;
+function spawnRing(x, z, colorHex = 0xff3624, maxR = 6.8, dur = 0.65) {
+  const slot = rings[ringCursor];
+  ringCursor = (ringCursor + 1) % RING_POOL_SIZE;
+  slot.active = true;
+  slot.t = 0;
+  slot.dur = dur;
+  slot.maxR = maxR;
+  slot.mat.uniforms.uColor.value.setHex(colorHex).multiplyScalar(2.6);
+  slot.mat.uniforms.uProg.value = 0;
+  slot.mat.uniforms.uSeed.value = Math.random() * 50;
+  slot.mesh.position.set(x, POOL_Y + 0.06, z);
+  slot.mesh.scale.setScalar(0.3);
+  slot.mesh.visible = true;
+}
+
+const impactLight = new THREE.PointLight(0xff381c, 0, 22, 1.6);
+impactLight.position.set(0, 1.8, 0);
+impactLight.layers.enable(3);
+scene.add(impactLight);
+
+// Rising embers from braziers & drifting crimson dust motes
+const EMBER_COUNT = 120;
+const emberPos = new Float32Array(EMBER_COUNT * 3);
+const emberVel = new Float32Array(EMBER_COUNT * 3);
+for (let i = 0; i < EMBER_COUNT; i++) {
+  const b = braziers[i % braziers.length];
+  emberPos[i * 3]     = b.pos.x + (Math.random() - 0.5) * 10;
+  emberPos[i * 3 + 1] = Math.random() * 7;
+  emberPos[i * 3 + 2] = b.pos.z + (Math.random() - 0.5) * 10;
+  emberVel[i * 3]     = (Math.random() - 0.5) * 0.4;
+  emberVel[i * 3 + 1] = 0.65 + Math.random() * 1.4;
+  emberVel[i * 3 + 2] = (Math.random() - 0.5) * 0.4;
+}
+const emberGeo = new THREE.BufferGeometry();
+emberGeo.setAttribute("position", new THREE.BufferAttribute(emberPos, 3));
+const emberPoints = new THREE.Points(emberGeo, new THREE.PointsMaterial({
+  map: glowTex, size: 0.24, color: new THREE.Color(3.2, 1.35, 0.42),
+  transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+scene.add(emberPoints);
+
+// ============================================================================
+// 9. Cinematic Combat Actions (1: Slam, 2: Blood Slash, 3: Blood Rain)
+// ============================================================================
+let slamAnim = 0, slashAnim = 0, rainMode = false, rainClock = 0;
+
+function triggerSlam(origin = null) {
+  const p = origin ? origin.clone() : hero.position.clone();
+  p.y = POOL_Y;
+  slamAnim = 0.55;
+  shakeAmt = Math.max(shakeAmt, 0.9);
+  impactLight.color.setHex(0xff3b1f);
+  impactLight.position.set(p.x, 1.5, p.z);
+  impactLight.intensity = 42;
+
+  // Triple concentric shallow-water impulse + generous pool fresh blood
+  pool.disturb(p, 1.0);
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2;
+    const q = new THREE.Vector3(p.x + Math.cos(a) * 0.72, POOL_Y, p.z + Math.sin(a) * 0.72);
+    pool.disturb(q, 0.72);
+  }
+  pool.addBlood(0.95, p, 1.15);
+  spawnRing(p.x, p.z, 0xff2f1a, 7.6, 0.68);
+  spawnRing(p.x, p.z, 0xffae42, 4.4, 0.44);
+
+  // Spray 75 ballistic blood droplets that arc across the pool and dry stone steps
+  for (let i = 0; i < 75; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 2.0 + Math.random() * 8.6;
+    const vy = 4.2 + Math.random() * 5.8;
+    spawnDroplet(
+      p.x + Math.cos(a) * 0.35, 0.25, p.z + Math.sin(a) * 0.35,
+      Math.cos(a) * spd, vy, Math.sin(a) * spd,
+      0.85 + Math.random() * 0.95, 0.9,
+    );
+  }
+  flashButton("btn-slam");
+}
+
+function triggerSlash() {
+  slashAnim = 0.68;
+  shakeAmt = Math.max(shakeAmt, 0.65);
+  const sp = sentinel.group.position;
+  // Move hero near sentinel facing it
+  hero.position.set(sp.x - 1.95, floorHeightAt(sp.x - 1.95, sp.z + 1.35), sp.z + 1.35);
+  hero.rotation.y = Math.atan2(sp.x - hero.position.x, sp.z - hero.position.z);
+
+  impactLight.color.setHex(0xff8e24);
+  impactLight.position.set(sp.x - 0.5, 1.6, sp.z + 0.6);
+  impactLight.intensity = 34;
+  sentinel.hitFlash = 1.0;
+
+  // Apply 3 bind-space wounds directly onto the SkinnedMesh sentinel!
+  for (let k = 0; k < 3; k++) {
+    const hitPt = new THREE.Vector3(
+      sp.x + (Math.random() - 0.5) * 0.7,
+      0.75 + Math.random() * 1.35,
+      sp.z + 0.55 + (Math.random() - 0.5) * 0.35,
+    );
+    bodyBlood.hit(hitPt, 1.15, hero.position);
+  }
+
+  // Arc wave across pool + blood spray onto both pool and nearby steps
+  for (let i = 0; i < 5; i++) {
+    const t = (i / 4) - 0.5;
+    const wp = new THREE.Vector3(sp.x - 0.8 + t * 2.2, POOL_Y, sp.z + 0.9 + Math.abs(t) * 0.9);
+    pool.disturb(wp, 0.75);
+    pool.addBlood(0.65, wp, 0.75);
+  }
+  spawnRing(sp.x, sp.z, 0xffaa33, 5.2, 0.45);
+  for (let i = 0; i < 55; i++) {
+    const a = -0.9 + Math.random() * 2.8;
+    const spd = 2.4 + Math.random() * 7.2;
+    spawnDroplet(
+      sp.x - 0.3, 1.3 + (Math.random() - 0.5) * 0.6, sp.z + 0.4,
+      Math.cos(a) * spd, 2.5 + Math.random() * 4.5, Math.sin(a) * spd,
+      0.8 + Math.random() * 0.85, 1.0,
+    );
+  }
+  flashButton("btn-slash");
+}
+
+function flashButton(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.add("lit");
+  setTimeout(() => el.classList.remove("lit"), 320);
+}
+
+// Apply Mood Preset + rebuild PMREM reflection cube
+const pmrem = new THREE.PMREMGenerator(renderer);
+let currentEnvRT = null;
+function applyMood(key) {
+  const m = MOODS[key] || MOODS.dusk;
+  scene.background.setHex(m.bg);
+  scene.fog.color.setHex(m.fog);
+  scene.fog.density = m.fogDensity;
+  envUniforms.uTop.value.setRGB(...m.skyTop);
+  envUniforms.uMid.value.setRGB(...m.skyMid);
+  envUniforms.uBot.value.setRGB(...m.skyBot);
+
+  if (currentEnvRT) currentEnvRT.dispose();
+  currentEnvRT = pmrem.fromScene(envScene, 0.04);
+  scene.environment = currentEnvRT.texture;
+  scene.environmentIntensity = 0.92;
+
+  sun.color.setHex(m.sunColor);
+  sun.intensity = m.sunIntensity;
+  sun.position.set(...m.sunPos);
+  hemi.color.setHex(m.hemiSky);
+  hemi.groundColor.setHex(m.hemiGround);
+  hemi.intensity = m.hemiIntensity;
+
+  moonMat.color.setHex(m.moonColor).multiplyScalar(m.moonEmissive);
+  moonHalo.material.color.setHex(m.moonColor);
+  shaftUniforms.uColor.value.setHex(m.shaftColor);
+  shaftUniforms.uOpacity.value = m.shaftOpacity * 1.45;
+  for (const b of braziers) {
+    b.light.color.setHex(m.brazierColor);
+    b.baseIntensity = m.brazierIntensity;
+  }
+  postMat.uniforms.uExposure.value = m.exposure;
+
+  document.querySelectorAll("#mood-btns [data-mood]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mood === key);
+  });
+}
+applyMood("dusk");
+
+// ============================================================================
+// 10. UI Controls, Pointer Dragging & Keyboard
+// ============================================================================
+let leftTool = "wave";
+let autoWade = true;
+let debugMode = 0; // 0=off, 1=ShallowWater, 2=FreshBlood
+const keys = new Set();
+
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const hitPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -POOL_Y);
+const _hit = new THREE.Vector3();
+
+function pointerToPool(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  return raycaster.ray.intersectPlane(hitPlane, _hit) ? _hit : null;
+}
+
+function applyPointerTool(ev, strength = 0.78) {
+  const p = pointerToPool(ev);
+  if (!p) return;
+  if (leftTool === "blood") {
+    if (!pool.addBlood(0.82, p, 0.85)) stains.land(p, 0.65, 1.0);
+    pool.disturb(p, 0.35);
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * Math.PI * 2;
+      spawnDroplet(p.x, 0.25, p.z, Math.cos(a) * 2.2, 2.2 + Math.random() * 2.0, Math.sin(a) * 2.2, 0.7, 0.7);
+    }
+  } else {
+    pool.disturb(p, strength);
+  }
+}
+
+renderer.domElement.addEventListener("pointerdown", (ev) => {
+  lastX = ev.clientX; lastY = ev.clientY;
+  if (ev.button === 2) {
+    isOrbitDragging = true;
+    autoOrbit = false;
+    document.getElementById("btn-camera").textContent = "自动运镜：关";
+    document.getElementById("btn-camera").classList.remove("active");
+    return;
+  }
+  if (ev.button === 0) {
+    isLeftDragging = true;
+    applyPointerTool(ev, 0.85);
+  }
+});
+window.addEventListener("pointermove", (ev) => {
+  if (isOrbitDragging) {
+    camYaw -= (ev.clientX - lastX) * 0.0065;
+    camPitch = THREE.MathUtils.clamp(camPitch + (ev.clientY - lastY) * 0.0055, 0.16, 1.18);
+    lastX = ev.clientX; lastY = ev.clientY;
+    return;
+  }
+  if (isLeftDragging) applyPointerTool(ev, 0.58);
+});
+window.addEventListener("pointerup", () => { isLeftDragging = false; isOrbitDragging = false; });
+renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
+renderer.domElement.addEventListener("wheel", (e) => {
+  camDist = THREE.MathUtils.clamp(camDist + e.deltaY * 0.012, 8.5, 29);
+}, { passive: true });
+
+window.addEventListener("keydown", (e) => {
+  keys.add(e.code);
+  if (e.code === "Digit1" || e.code === "Space") triggerSlam();
+  if (e.code === "Digit2") triggerSlash();
+  if (e.code === "Digit3") toggleRain();
+});
+window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+// Wire panel buttons
+document.getElementById("btn-slam").onclick = () => triggerSlam();
+document.getElementById("btn-slash").onclick = () => triggerSlash();
+function toggleRain() {
+  rainMode = !rainMode;
+  const b = document.getElementById("btn-rain");
+  b.classList.toggle("lit", rainMode);
+  b.querySelector("span").textContent = rainMode ? "猩红血雨 · 倾泻中…" : "猩红血雨 · 连续落滴干涉";
+}
+document.getElementById("btn-rain").onclick = toggleRain;
+
+document.querySelectorAll("#mood-btns [data-mood]").forEach((btn) => {
+  btn.onclick = () => applyMood(btn.dataset.mood);
+});
+
+const btnWave = document.getElementById("mode-wave");
+const btnBlood = document.getElementById("mode-blood");
+btnWave.onclick = () => { leftTool = "wave"; btnWave.classList.add("active"); btnBlood.classList.remove("active"); };
+btnBlood.onclick = () => { leftTool = "blood"; btnBlood.classList.add("active"); btnWave.classList.remove("active"); };
+
+const btnWade = document.getElementById("btn-wade");
+btnWade.onclick = () => {
+  autoWade = !autoWade;
+  btnWade.classList.toggle("active", autoWade);
+  btnWade.textContent = autoWade ? "巡战蹚水：开" : "巡战蹚水：关";
+};
+
+const debugWrap = document.getElementById("debug-wrap");
+const debugLabel = document.getElementById("debug-label");
+const debugCanvas = document.getElementById("debug-canvas");
+debugCanvas.width = pool.cols; debugCanvas.height = pool.rows;
+const debugCtx = debugCanvas.getContext("2d");
+const debugImg = debugCtx.createImageData(pool.cols, pool.rows);
+const btnDebug = document.getElementById("btn-debug");
+btnDebug.onclick = () => {
+  debugMode = (debugMode + 1) % 3;
+  debugWrap.classList.toggle("show", debugMode > 0);
+  btnDebug.classList.toggle("active", debugMode > 0);
+  btnDebug.textContent = debugMode === 0 ? "纹理透视：关" : debugMode === 1 ? "透视：浅水波" : "透视：鲜血场";
+  debugLabel.textContent = debugMode === 1
+    ? "ShallowWater RGBA (RG=slope B=foam A=height)"
+    : "FreshBlood R8 (20Hz Laplacian Diffusion)";
+};
+
+const btnCam = document.getElementById("btn-camera");
+btnCam.classList.add("active");
+btnCam.onclick = () => {
+  autoOrbit = !autoOrbit;
+  btnCam.classList.toggle("active", autoOrbit);
+  btnCam.textContent = autoOrbit ? "自动运镜：开" : "自动运镜：关";
+};
+
+document.getElementById("s-bloom").oninput = (e) => {
+  const v = Number(e.target.value);
+  postMat.uniforms.uBloom.value = v;
+  document.getElementById("v-bloom").textContent = v.toFixed(2);
+};
+document.getElementById("s-damp").oninput = (e) => {
+  const v = Number(e.target.value);
+  pool.simulation.damping = v;
+  document.getElementById("v-damp").textContent = v.toFixed(2);
+};
+
+document.getElementById("btn-reset").onclick = () => {
+  pool.reset();
+  stains.reset();
+  bodyBlood.reset();
+  for (const d of drops) d.active = false;
+  dropMesh.count = 0;
+};
+
+window.addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// Opening dramatic flourish so the very first impression is alive and visceral!
+setTimeout(() => {
+  triggerSlam(new THREE.Vector3(-0.9, POOL_Y, 0.8));
+  bodyBlood.hit(new THREE.Vector3(2.85, 1.45, -1.1), 1.0, hero.position);
+  bodyBlood.hit(new THREE.Vector3(2.55, 1.05, -1.25), 0.9, hero.position);
+  stains.place(new THREE.Vector3(-1.4, floorHeightAt(-1.4, 6.7), 6.7), new THREE.Vector3(0, 1, 0), 0.82, 1.0);
+  stains.place(new THREE.Vector3(4.2, floorHeightAt(4.2, 6.5), 6.5), new THREE.Vector3(0, 1, 0), 0.64, 0.9);
+}, 140);
+
+// ============================================================================
+// 11. Main Loop
+// ============================================================================
+const statsEl = document.getElementById("stats");
+const bufSize = new THREE.Vector2();
+let prev = performance.now(), elapsed = 0, wadeT = 0.7, fpsAcc = 0, fpsFrames = 0, fpsDisp = 60;
+const _move = new THREE.Vector3();
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
+  prev = now;
+  elapsed += dt;
+  fpsAcc += dt; fpsFrames++;
+  if (fpsAcc >= 0.4) { fpsDisp = Math.round(fpsFrames / fpsAcc); fpsAcc = 0; fpsFrames = 0; }
+
+  // Hero WASD or auto figure-8 temple patrol
+  _move.set(
+    (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0) - (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0),
+    0,
+    (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0) - (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0),
+  );
+  if (_move.lengthSq() > 0) {
+    autoWade = false;
+    btnWade.classList.remove("active");
+    btnWade.textContent = "巡战蹚水：关";
+    _move.normalize().applyAxisAngle(_up, camYaw);
+    hero.position.x = THREE.MathUtils.clamp(hero.position.x + _move.x * 5.2 * dt, -8.0, 8.0);
+    hero.position.z = THREE.MathUtils.clamp(hero.position.z + _move.z * 5.2 * dt, -6.2, 6.2);
+    hero.rotation.y = Math.atan2(_move.x, _move.z);
+  } else if (autoWade && slashAnim <= 0) {
+    wadeT += dt * 0.62;
+    const nx = Math.sin(wadeT) * 4.4 - 0.6;
+    const nz = Math.sin(wadeT * 2) * 2.55 + 0.4;
+    hero.rotation.y = Math.atan2(nx - hero.position.x, nz - hero.position.z);
+    hero.position.x = nx;
+    hero.position.z = nz;
+  }
+
+  // Hero jump-slam & spin-slash staff animation
+  let hopY = 0;
+  if (slamAnim > 0) {
+    slamAnim = Math.max(0, slamAnim - dt);
+    const p = 1 - slamAnim / 0.55;
+    hopY = Math.sin(p * Math.PI) * 1.15;
+    staffPivot.rotation.set(-1.35 + p * 2.5, 0, -0.2);
+  } else if (slashAnim > 0) {
+    slashAnim = Math.max(0, slashAnim - dt);
+    const p = 1 - slashAnim / 0.68;
+    staffPivot.rotation.set(0.3, p * Math.PI * 4, -1.25);
+  } else {
+    staffPivot.rotation.set(0.32 + Math.sin(elapsed * 3) * 0.08, 0, -0.35);
+  }
+  hero.position.y = floorHeightAt(hero.position.x, hero.position.z) + hopY;
+  hCloak.rotation.x = 0.22 + Math.sin(elapsed * 5.2) * 0.09;
+
+  // Skinned sentinel breathing & hit-recoil deformation (proves SkinnedBodyBlood tracks bones!)
+  sentinel.hitFlash = Math.max(0, sentinel.hitFlash - dt * 3.0);
+  sentinel.upperBone.rotation.z = Math.sin(elapsed * 1.65) * 0.14 + sentinel.hitFlash * 0.28;
+  sentinel.upperBone.rotation.x = Math.cos(elapsed * 1.15) * 0.08 - sentinel.hitFlash * 0.22;
+  sentinel.upperBone.position.y = 1.2 + Math.sin(elapsed * 2.4) * 0.04;
+
+  // Flickering fire braziers & drifting embers
+  fireTimeU.value = elapsed;
+  for (const b of braziers) {
+    const f = 0.84 + 0.16 * Math.sin(elapsed * 11 + b.phase) + 0.08 * Math.cos(elapsed * 19 + b.phase * 2.1);
+    b.light.intensity = (b.baseIntensity || 18) * f;
+    b.flame.scale.set(0.95 + f * 0.14, 0.88 + f * 0.26, 0.95 + f * 0.14);
+    b.halo.material.opacity = 0.42 + f * 0.22;
+  }
+
+  const ep = emberGeo.attributes.position.array;
+  for (let i = 0; i < EMBER_COUNT; i++) {
+    ep[i * 3]     += (emberVel[i * 3] + Math.sin(elapsed + i) * 0.18) * dt;
+    ep[i * 3 + 1] += emberVel[i * 3 + 1] * dt;
+    ep[i * 3 + 2] += (emberVel[i * 3 + 2] + Math.cos(elapsed * 0.9 + i) * 0.18) * dt;
+    if (ep[i * 3 + 1] > 8.5) {
+      const b = braziers[i % braziers.length];
+      ep[i * 3]     = b.pos.x + (Math.random() - 0.5) * 1.1;
+      ep[i * 3 + 1] = b.pos.y + Math.random() * 0.4;
+      ep[i * 3 + 2] = b.pos.z + (Math.random() - 0.5) * 1.1;
+    }
+  }
+  emberGeo.attributes.position.needsUpdate = true;
+
+  // Blood rain spawner
+  if (rainMode) {
+    rainClock += dt;
+    while (rainClock >= 0.045) {
+      rainClock -= 0.045;
+      const rx = (Math.random() - 0.5) * 15.2;
+      const rz = (Math.random() - 0.5) * 12.2;
+      spawnDroplet(rx, 8.2 + Math.random() * 2.5, rz, (Math.random() - 0.5) * 0.5, -10.5, (Math.random() - 0.5) * 0.5, 0.95, 0.55);
+    }
+  }
+
+  // Update shockwave rings & impact flash light
+  impactLight.intensity *= Math.exp(-7.5 * dt);
+  for (let i = 0; i < RING_POOL_SIZE; i++) {
+    const r = rings[i];
+    if (!r.active) continue;
+    r.t += dt;
+    const u = r.t / r.dur;
+    if (u >= 1) {
+      r.active = false;
+      r.mesh.visible = false;
+      continue;
+    }
+    const ease = 1 - Math.pow(1 - u, 3);
+    r.mesh.scale.setScalar(0.35 + ease * r.maxR);
+    r.mat.uniforms.uProg.value = u;
+  }
+
+  updateDroplets(dt);
+  updateCamera(dt);
+
+  // Step 3a/3d BloodPool, DeferredBloodStains & SkinnedBodyBlood
+  pool.update(dt, [{ position: hero.position, mesh: hero, strength: 0.62 }]);
+  stains.update(dt);
+  bodyBlood.update(dt);
+
+  // Render scene into HDR target (with depth snapshot before pool), then Bloom + ACES composite
+  renderer.getDrawingBufferSize(bufSize);
+  if (mainTarget.width !== bufSize.x || mainTarget.height !== bufSize.y) {
+    mainTarget.setSize(bufSize.x, bufSize.y);
+    snapTarget.setSize(bufSize.x, bufSize.y);
+    waterFrame.size.copy(bufSize);
+    postMat.uniforms.uTexel.value.set(1 / Math.max(1, bufSize.x), 1 / Math.max(1, bufSize.y));
+  }
+  waterFrame.ready.value = 0;
+  renderer.setRenderTarget(mainTarget);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+
+  // Live texture inspector
+  if (debugMode === 1) {
+    const src = pool.simulation.pixels, dst = debugImg.data;
+    for (let i = 0; i < src.length; i += 4) {
+      dst[i] = src[i]; dst[i + 1] = src[i + 1]; dst[i + 2] = Math.min(255, src[i + 2] + src[i + 3]); dst[i + 3] = 255;
+    }
+    debugCtx.putImageData(debugImg, 0, 0);
+  } else if (debugMode === 2) {
+    const src = pool.fresh.pixels, dst = debugImg.data;
+    for (let i = 0; i < src.length; i++) {
+      const v = src[i];
+      dst[i * 4] = Math.min(255, v * 1.35); dst[i * 4 + 1] = v * 0.14; dst[i * 4 + 2] = v * 0.1; dst[i * 4 + 3] = 255;
+    }
+    debugCtx.putImageData(debugImg, 0, 0);
+  }
+
+  let waveE = 0;
+  const hArr = pool.simulation.height;
+  for (let i = 0; i < hArr.length; i += 4) waveE += hArr[i] * hArr[i];
+  statsEl.innerHTML =
+    `FPS: <b>${fpsDisp}</b> · Grid: <b>${pool.cols}×${pool.rows}</b> (CFL ${(pool.simulation.stepSize * 1000).toFixed(1)}ms)<br>` +
+    `Wave Energy: <b>${(waveE * 4).toFixed(3)}</b> · FreshBlood: <b>${pool.fresh.active ? "diffusing" : "idle"}</b><br>` +
+    `Floor Decals: <b>${stains.n}/${stains.max}</b> · Body Wounds: <b>${bodyBlood.count}/${bodyBlood.max}</b>`;
+}
+requestAnimationFrame(tick);
+window.__EXAMPLE__ = {
+  THREE,
+  renderer,
+  scene,
+  camera,
+  pool,
+  stains,
+  bodyBlood,
+  dropMesh,
+  drops,
+  mainTarget,
+  snapTarget,
+  postScene,
+  postCam,
+  floorHeightAt,
+  triggerSlam,
+  triggerSlash,
+  toggleRain,
+  setAutoWade(on) { autoWade = !!on; },
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3a.js Flow Noise Lab — Improving Curl Noise vs Bridson, Mixwell Marbling</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%2376B900'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='Inter,Arial,sans-serif' font-weight='800' font-size='28' fill='%23000'%3E3a%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .stats .bad { color: #f87171; }
+  .stats .good { color: #86efac; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div class="hud-top">
+  <h1>Flow Noise Lab — Improving Curl Noise (SA 2025) vs Curl-Noise (2007) · Mixwell (TOG 2026)</h1>
+  <p>Left: embers rising around an obstacle through bounded divergence-free noise. Right pool: Mixwell RDF marbling.</p>
+</div>
+<div class="panel">
+  <div class="sec-title">Ember flow field</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btnF7">F7 ∇f1×∇f2</button>
+    <button class="mini-btn" id="btnBridson">Bridson ∇×ψ</button>
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btnSphere">Sphere</button>
+    <button class="mini-btn" id="btnBox">Rounded box</button>
+  </div>
+  <div class="row"><div class="row-head"><span>Time step (s)</span><span id="dtVal">0.080</span></div>
+    <input type="range" id="dt" min="0.01" max="0.2" step="0.005" value="0.08"></div>
+  <div class="row"><div class="row-head"><span>Noise frequency</span><span id="freqVal">0.90</span></div>
+    <input type="range" id="freq" min="0.3" max="2.5" step="0.05" value="0.9"></div>
+  <div class="stats" id="flowStats">–</div>
+
+  <div class="sec-title">Mixwell pool</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btnRdf">RDF compose</button>
+    <button class="mini-btn" id="btnResample">Bilinear advect</button>
+  </div>
+  <div class="mini-row three">
+    <button class="mini-btn active" data-pattern="marble">Marble</button>
+    <button class="mini-btn" data-pattern="blood">Blood</button>
+    <button class="mini-btn" data-pattern="sigil">Sigil</button>
+  </div>
+  <div class="row"><div class="row-head"><span>Tine radius</span><span id="epsVal">0.012</span></div>
+    <input type="range" id="eps" min="0.004" max="0.04" step="0.001" value="0.012"></div>
+  <div class="mini-row three">
+    <button class="mini-btn" id="btnComb">Comb</button>
+    <button class="mini-btn" id="btnSwirl">Swirl</button>
+    <button class="mini-btn" id="btnClear">Clear</button>
+  </div>
+  <div class="stats" id="mixStats">–</div>
+</div>
+<div class="hint"><b>Drag</b> on the pool to stir · <b>Drag</b> elsewhere to orbit · toggles compare paper vs baseline at equal step size</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { VfxSystem, DivFreeNoiseField, BridsonCurlNoiseField, sphereSdf, roundedBoxSdf, attachDivFreeFlow, MixwellMarbling } from "3a/3d";
+import { createRenderer, applySky, addGround, addLights, createPost, autoResize } from "./shared/look.js";
+
+const params = new URLSearchParams(location.search);
+const QA = params.get("qa") === "1";
+
+// Deterministic RNG for ?qa=1 (mulberry32).
+let seedState = 0x3a3a;
+const rand = QA ? () => {
+  seedState = (seedState + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(seedState ^ (seedState >>> 15), 1 | seedState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+} : Math.random;
+
+// ============================================================================
+// Renderer / scene
+// ============================================================================
+const renderer = createRenderer({ preset: "dusk", preserveDrawingBuffer: QA });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, "dusk", { fog: { near: 14, far: 40 } });
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 100);
+camera.position.set(0.7, 4.9, 10.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0.4, 1.4, 0.4);
+controls.enableDamping = true;
+controls.update();
+
+addLights(scene, { preset: "dusk", shadowExtent: 7, target: [-1, 0, 0.5], scale: 0.8 });
+addGround(scene, { preset: "dusk", radius: 36, gridSpacing: 1 });
+const emberGlow = new THREE.PointLight(0xff7a2a, 6, 7, 1.6);
+emberGlow.position.set(-2.8, 0.6, -0.6);
+scene.add(emberGlow);
+const post = createPost(renderer, scene, camera, { bloom: { strength: 0.3, radius: 0.5, threshold: 1.0 }, vignette: 0.28 });
+
+// ============================================================================
+// Embers: VfxSystem sprite layer advected by the bounded flow field
+// ============================================================================
+const OBST = { x: -2.8, y: 2.0, z: -0.6 };
+const bounds = {
+  sphere: sphereSdf(OBST.x, OBST.y, OBST.z, 1.0),
+  box: roundedBoxSdf(OBST.x, OBST.y, OBST.z, 0.95, 0.75, 0.95, 0.25),
+};
+const obstacleMeshes = {
+  sphere: new THREE.Mesh(new THREE.SphereGeometry(1.0, 48, 32), new THREE.MeshStandardMaterial({ color: 0x5a6274, roughness: 0.55, metalness: 0.2 })),
+  box: new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.5, 1.9, 1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x5a6274, roughness: 0.55, metalness: 0.2 })),
+};
+for (const m of Object.values(obstacleMeshes)) { m.position.set(OBST.x, OBST.y, OBST.z); m.castShadow = m.receiveShadow = true; scene.add(m); }
+obstacleMeshes.box.visible = false;
+
+function makeGlowTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.25, "rgba(255,220,170,0.85)");
+  grd.addColorStop(0.6, "rgba(255,120,40,0.25)");
+  grd.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const world = { stage: { scene, camera, mobile: false }, actors: [], assets: { resolveUrl: (u) => u } };
+const vfx = new VfxSystem(world, null, { defaultLayers: {} });
+vfx.tex.glow = makeGlowTexture();
+vfx.d.textures.glow = { file: "glow" };
+const embers = vfx.addLayer("embers", "glow", { blend: "additive", max: 2600, gain: 1.4, bright: 1.6 });
+const smoke = vfx.addLayer("smoke", "glow", { blend: "normal", max: 700, gain: 0.5, bright: 0.5 });
+const flowLayers = [embers, smoke];
+
+const state = { mode: "f7", shape: "sphere", dt: 0.08, freq: 0.9 };
+let field = null;
+let detachFlow = null;
+// Per-field tallies (reset when the obstacle, dt or frequency change) so F7 and Bridson can be compared side by side.
+const stats = { crossings: 0, inside: 0, ms: 0, samples: 0, frames: 0, byMode: { f7: { crossings: 0, steps: 0 }, bridson: { crossings: 0, steps: 0 } } };
+function resetTallies() {
+  for (const k of Object.keys(stats.byMode)) stats.byMode[k] = { crossings: 0, steps: 0 };
+}
+
+function buildField() {
+  const opts = {
+    frequency: state.freq, amplitude: 0.55, octaves: 2, seed: 7, timeScale: 0.25,
+    flow: [0, 0.75, 0], flowOrigin: [OBST.x, OBST.y, OBST.z],
+    bound: bounds[state.shape], boundWidth: 0.7,
+  };
+  field = state.mode === "f7" ? new DivFreeNoiseField(opts) : new BridsonCurlNoiseField(opts);
+  if (detachFlow) detachFlow();
+  // Measure around the hook: obstacle distance before and after the flow displacement, and its wall time.
+  const pre = vfx.addUpdater(measurePre);
+  const off = attachDivFreeFlow(vfx, { layers: flowLayers, field, strength: 1, order: 2, substeps: 1, reproject: true });
+  const post = vfx.addUpdater(measurePost);
+  detachFlow = () => { pre(); off(); post(); };
+  stats.crossings = 0;
+  stats.ms = 0;
+  stats.samples = 0;
+  stats.frames = 0;
+}
+
+const dBefore = [new Float32Array(embers.max), new Float32Array(smoke.max)];
+const _g = [0, 0, 0];
+let tPre = 0;
+function measurePre() {
+  const sdf = bounds[state.shape];
+  for (let l = 0; l < flowLayers.length; l++) {
+    const L = flowLayers[l], p = L.pos, d = dBefore[l];
+    for (let i = 0; i < L.n; i++) d[i] = sdf.sdf(p[i * 3], p[i * 3 + 1], p[i * 3 + 2], _g);
+  }
+  tPre = performance.now();
+}
+function measurePost() {
+  const ms = performance.now() - tPre;
+  const sdf = bounds[state.shape];
+  let inside = 0, n = 0;
+  for (let l = 0; l < flowLayers.length; l++) {
+    const L = flowLayers[l], p = L.pos, d = dBefore[l];
+    n += L.n;
+    for (let i = 0; i < L.n; i++) {
+      const dn = sdf.sdf(p[i * 3], p[i * 3 + 1], p[i * 3 + 2], _g);
+      if (dn < 0) { inside++; if (d[i] >= 0) { stats.crossings++; stats.byMode[state.mode].crossings++; } }
+    }
+  }
+  stats.inside = inside;
+  stats.ms += ms;
+  stats.samples += n * 2; // RK2: two field samples per particle
+  stats.frames++;
+  stats.byMode[state.mode].steps++;
+}
+
+let emitAcc = 0;
+function emit(dt) {
+  emitAcc += dt * 420;
+  while (emitAcc >= 1) {
+    emitAcc -= 1;
+    const a = rand() * Math.PI * 2, r = Math.sqrt(rand()) * 1.25;
+    const x = OBST.x + Math.cos(a) * r, z = OBST.z + Math.sin(a) * r, y = 0.1 + rand() * 0.25;
+    if (rand() < 0.82) {
+      const hot = 0.6 + rand() * 0.4;
+      embers.spawn(x, y, z, 0, 0, 0, { size: [0.07, 0.03], life: 6 + rand() * 3, color: [3.2 * hot, 1.2 * hot, 0.25 * hot], alpha: 1 });
+    } else {
+      smoke.spawn(x, y, z, 0, 0, 0, { size: [0.25, 0.9], life: 7 + rand() * 2, color: [0.35, 0.33, 0.32], alpha: 0.35, rotSpeed: rand() - 0.5 });
+    }
+  }
+}
+
+// ============================================================================
+// Mixwell pool (marbling decal on the ground)
+// ============================================================================
+const POOL = { x: 0.9, z: 1.4, size: 3.2 };
+const marb = new MixwellMarbling({ width: QA ? 256 : 512, height: QA ? 256 : 512, size: [1, 1], pattern: "marble", capacity: 2048, samples: 2 });
+const poolMat = new THREE.MeshBasicMaterial({ map: marb.texture, toneMapped: false });
+const pool = new THREE.Mesh(new THREE.PlaneGeometry(POOL.size, POOL.size).rotateX(-Math.PI / 2), poolMat);
+pool.position.set(POOL.x, 0.012, POOL.z);
+scene.add(pool);
+const rim = new THREE.Mesh(new THREE.BoxGeometry(POOL.size + 0.16, 0.08, POOL.size + 0.16), new THREE.MeshStandardMaterial({ color: 0x2a2d35, roughness: 0.8 }));
+rim.position.set(POOL.x, -0.03, POOL.z);
+rim.receiveShadow = true;
+scene.add(rim);
+
+const mix = { eps: 0.012, renderMs: 0 };
+function poolUv(hitPoint) {
+  // Plane rotated -90° about X: local x → u, local -z → v.
+  return [(hitPoint.x - POOL.x) / POOL.size + 0.5, 0.5 - (hitPoint.z - POOL.z) / POOL.size];
+}
+function addStroke(ax, ay, bx, by) {
+  marb.strokes.addPolyline([ax, ay, bx, by], mix.eps, 6 * mix.eps);
+  marb.invalidate();
+}
+function combPreset() {
+  const s = marb.strokes;
+  s.addNonpareil(0, 0, 0, 1, mix.eps * 0.5, 0.05, 2);
+  s.addGelGit(0, 0, 1, 0, mix.eps * 0.6, 0.07, 1);
+  s.addTriWave(0, 0.02, 1, 0, mix.eps * 0.5, 0.16, 0.035, { combGap: 0.12 });
+  marb.invalidate();
+}
+function swirlPreset() {
+  const pts = [];
+  for (let k = 0; k <= 80; k++) {
+    const t = k / 80, a = t * Math.PI * 5, r = 0.05 + 0.33 * t;
+    pts.push(0.5 + r * Math.cos(a), 0.5 + r * Math.sin(a));
+  }
+  marb.strokes.addPolyline(pts, mix.eps, 6 * mix.eps);
+  marb.invalidate();
+}
+
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let stirring = null;
+function pick(ev) {
+  ndc.set((ev.clientX / window.innerWidth) * 2 - 1, -(ev.clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObject(pool, false)[0];
+  return hit ? poolUv(hit.point) : null;
+}
+renderer.domElement.addEventListener("pointerdown", (ev) => {
+  const uv = pick(ev);
+  if (!uv) return;
+  stirring = uv;
+  controls.enabled = false;
+  renderer.domElement.setPointerCapture(ev.pointerId);
+});
+renderer.domElement.addEventListener("pointermove", (ev) => {
+  if (!stirring) return;
+  const uv = pick(ev);
+  if (!uv) return;
+  if (Math.hypot(uv[0] - stirring[0], uv[1] - stirring[1]) < mix.eps * 0.75) return;
+  addStroke(stirring[0], stirring[1], uv[0], uv[1]);
+  stirring = uv;
+});
+const endStir = () => { stirring = null; controls.enabled = true; };
+renderer.domElement.addEventListener("pointerup", endStir);
+renderer.domElement.addEventListener("pointercancel", endStir);
+
+// ============================================================================
+// UI
+// ============================================================================
+const $ = (id) => document.getElementById(id);
+function setActive(ids, on) { for (const id of ids) $(id).classList.toggle("active", id === on); }
+$("btnF7").onclick = () => { state.mode = "f7"; setActive(["btnF7", "btnBridson"], "btnF7"); buildField(); };
+$("btnBridson").onclick = () => { state.mode = "bridson"; setActive(["btnF7", "btnBridson"], "btnBridson"); buildField(); };
+$("btnSphere").onclick = () => { setShape("sphere"); };
+$("btnBox").onclick = () => { setShape("box"); };
+function setShape(shape) {
+  state.shape = shape;
+  setActive(["btnSphere", "btnBox"], shape === "sphere" ? "btnSphere" : "btnBox");
+  obstacleMeshes.sphere.visible = shape === "sphere";
+  obstacleMeshes.box.visible = shape === "box";
+  resetTallies();
+  buildField();
+}
+$("dt").oninput = (e) => { state.dt = +e.target.value; $("dtVal").textContent = state.dt.toFixed(3); stats.crossings = 0; resetTallies(); };
+$("freq").oninput = (e) => { state.freq = +e.target.value; $("freqVal").textContent = state.freq.toFixed(2); resetTallies(); buildField(); };
+$("btnRdf").onclick = () => { marb.setMode("rdf"); setActive(["btnRdf", "btnResample"], "btnRdf"); };
+$("btnResample").onclick = () => { marb.setMode("resample"); setActive(["btnRdf", "btnResample"], "btnResample"); };
+for (const b of document.querySelectorAll("[data-pattern]")) {
+  b.onclick = () => {
+    for (const o of document.querySelectorAll("[data-pattern]")) o.classList.toggle("active", o === b);
+    marb.setPattern(b.dataset.pattern);
+  };
+}
+$("eps").oninput = (e) => { mix.eps = +e.target.value; $("epsVal").textContent = mix.eps.toFixed(3); };
+$("btnComb").onclick = combPreset;
+$("btnSwirl").onclick = swirlPreset;
+$("btnClear").onclick = () => marb.reset(true);
+
+function updateStats() {
+  const evals = stats.ms > 0 ? stats.samples / (stats.ms / 1000) : 0;
+  const n = embers.n + smoke.n;
+  $("flowStats").innerHTML =
+    `field <b>${state.mode === "f7" ? "F7 ∇f1×∇f2 (2 noise grads)" : "Bridson ∇×ψ (3 noise grads)"}</b><br>` +
+    `particles <b>${n}</b> · RK2 dt ${state.dt.toFixed(3)}<br>` +
+    `obstacle crossings <b class="${stats.crossings ? "bad" : "good"}">${stats.crossings}</b> · inside now ${stats.inside}<br>` +
+    `tally F7 <b class="${stats.byMode.f7.crossings ? "bad" : "good"}">${stats.byMode.f7.crossings}</b> / ${stats.byMode.f7.steps} steps · ` +
+    `Bridson <b class="${stats.byMode.bridson.crossings ? "bad" : "good"}">${stats.byMode.bridson.crossings}</b> / ${stats.byMode.bridson.steps} steps<br>` +
+    `field evals/s <b>${(evals / 1e6).toFixed(2)} M</b> · flow ${(stats.ms / Math.max(1, stats.frames)).toFixed(2)} ms/frame`;
+  $("mixStats").innerHTML =
+    `mode <b>${marb.mode === "rdf" ? "RDF composition (1 lookup)" : "semi-Lagrangian resample / stroke"}</b><br>` +
+    `strokes <b>${marb.strokes.count}</b> / ${marb.strokes.capacity} · ε ${mix.eps.toFixed(3)}<br>` +
+    `last rebuild ${mix.renderMs.toFixed(1)} ms (GPU submit)`;
+}
+
+// ============================================================================
+// Loop
+// ============================================================================
+buildField();
+if (QA) {
+  // Deterministic warm-up: stir a few strokes and advance the particle flow.
+  swirlPreset();
+  addStroke(0.15, 0.3, 0.85, 0.4);
+  addStroke(0.8, 0.75, 0.2, 0.6);
+}
+let lastT = performance.now();
+function stepSim(dt) {
+  emit(dt);
+  vfx.update(dt);
+}
+if (QA) for (let i = 0; i < 120; i++) stepSim(state.dt);
+
+let statT = 0;
+function frame() {
+  const now = performance.now();
+  const real = Math.min(0.1, (now - lastT) / 1000);
+  lastT = now;
+  if (!QA) stepSim(state.dt);
+  emberGlow.intensity = 5 + Math.sin(performance.now() * 0.004) * 1.2;
+  const t0 = performance.now();
+  if (marb.render(renderer)) mix.renderMs = performance.now() - t0;
+  poolMat.map = marb.texture;
+  controls.update();
+  post.render();
+  statT += real;
+  if (statT > 0.25 || QA) { statT = 0; updateStats(); }
+  if (!QA) requestAnimationFrame(frame);
+}
+frame();
+if (QA) window.__QA_READY__ = true;
+
+autoResize(renderer, camera, post);
+
+window.__EXAMPLE__ = {
+  THREE, renderer, scene, camera, controls, post, vfx, embers, smoke, marb, bounds,
+  get field() { return field; },
+  stats, state,
+  setMode(m) { (m === "f7" ? $("btnF7") : $("btnBridson")).click(); },
+  setShape,
+  step(n = 1) { for (let i = 0; i < n; i++) stepSim(state.dt); },
+  render: frame,
+};
+</script>
+</body>
+</html>

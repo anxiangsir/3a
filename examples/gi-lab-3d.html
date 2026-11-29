@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js GI Lab — DDGI vs Mobile-DDGI, Path Tracing with MobileRC Radiance Cache</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  #label-left { left: 16px; }
+  #label-right { left: calc(50% + 12px); }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div class="split-line"></div>
+<div class="split-label" id="label-left">Full DDGI</div>
+<div class="split-label" id="label-right">Mobile-DDGI</div>
+
+<div class="hud-top">
+  <h1>GI Lab · 探针全局光照 / 辐射缓存</h1>
+  <p>DDGI (Majercik et al., JCGT 2019) · Mobile-DDGI (You et al., I3D 2026) · MobileRC (Yu et al., EGSR 2026) — all rays via GpuSceneBVH</p>
+</div>
+
+<div class="panel">
+  <div class="sec-title">View</div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-ddgi" type="button">DDGI: full | mobile</button>
+    <button class="mini-btn" id="btn-pt" type="button">PT: plain | +cache</button>
+  </div>
+
+  <div class="sec-title">Mobile-DDGI budget</div>
+  <div class="row">
+    <div class="row-head"><span>Probe budget / frame</span><span id="v-budget">10%</span></div>
+    <input id="s-budget" type="range" min="1" max="100" step="1" value="10">
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn active" id="btn-importance" type="button">Importance ρ</button>
+    <button class="mini-btn" id="btn-rr" type="button">Round-robin</button>
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn" id="btn-probes" type="button">Show probe ρ</button>
+    <button class="mini-btn" id="btn-err" type="button">Measure Δ vs full</button>
+  </div>
+
+  <div class="sec-title">Light</div>
+  <div class="row">
+    <div class="row-head"><span>Light speed</span><span id="v-speed">0.60</span></div>
+    <input id="s-speed" type="range" min="0" max="2" step="0.05" value="0.6">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>GI intensity</span><span id="v-gi">1.00</span></div>
+    <input id="s-gi" type="range" min="0" max="2" step="0.05" value="1">
+  </div>
+  <div class="mini-row">
+    <button class="mini-btn" id="btn-pause" type="button">Pause light</button>
+    <button class="mini-btn" id="btn-reset" type="button">Reset cache</button>
+  </div>
+
+  <div class="sec-title">Stats</div>
+  <div class="stats" id="stats">…</div>
+</div>
+
+<div class="hint"><b>拖拽</b> 环绕观察 · 左右分屏对比：左 = 基线，右 = 论文方法 · <b>?qa=1</b> 固定种子</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { GpuSceneBVH, createSeededRng, DdgiProbeVolume, patchDdgiMaterial, DDGI_GLSL, RadianceCacheSH } from "3a/3d";
+import { createRenderer, applySky } from "./shared/look.js";
+
+const QA = new URLSearchParams(location.search).has("qa");
+const rng = createSeededRng(QA ? 1234 : 777);
+
+// Studio sky as backdrop only: no environment map, so probe GI stays the only indirect light (see applySky below).
+const renderer = createRenderer({ preset: "studio", antialias: true, maxDpr: 1.5 });
+
+const scene = new THREE.Scene();
+applySky(renderer, scene, "studio", { environment: false, fog: { near: 10, far: 40 } });
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 50);
+camera.position.set(0.15, 1.5, 4.3);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.3, 0);
+controls.maxDistance = 8;
+controls.update();
+
+// ---------------------------------------------------------------- Cornell box (planes face inward, front side open)
+const materials = [];
+const mat = (color) => {
+  const m = new THREE.MeshStandardMaterial({ color, roughness: 1, metalness: 0 });
+  materials.push(m);
+  return m;
+};
+const wall = (w, h, color, pos, rx, ry) => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat(color));
+  m.rotation.set(rx, ry, 0);
+  m.position.copy(pos);
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
+};
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+wall(4, 4, 0xbdbdbd, V(0, 0, 0), -Math.PI / 2, 0);
+wall(4, 4, 0xbdbdbd, V(0, 3, 0), Math.PI / 2, 0);
+wall(4, 3, 0xbdbdbd, V(0, 1.5, -2), 0, 0);
+wall(4, 3, 0xd02a22, V(-2, 1.5, 0), 0, Math.PI / 2);
+wall(4, 3, 0x2ab83a, V(2, 1.5, 0), 0, -Math.PI / 2);
+const solid = (geo, color, pos, ry = 0) => {
+  const m = new THREE.Mesh(geo, mat(color));
+  m.position.copy(pos);
+  m.rotation.y = ry;
+  m.castShadow = m.receiveShadow = true;
+  scene.add(m);
+  return m;
+};
+solid(new THREE.BoxGeometry(0.9, 1.7, 0.9), 0xdedede, V(-0.75, 0.85, -0.7), 0.35);
+solid(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0xdedede, V(0.7, 0.4, 0.35), -0.3);
+solid(new THREE.SphereGeometry(0.35, 32, 20), 0x4f6fe0, V(0.75, 1.15, 0.35));
+
+// Moving coloured point light (three's physical point light: irradiance = intensity * cos / d^2, as traced).
+const light = new THREE.PointLight(0xffffff, 5, 0, 2);
+light.castShadow = true;
+light.shadow.mapSize.set(512, 512);
+light.shadow.bias = -0.002;
+scene.add(light);
+const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+bulb.userData.noTrace = true;
+light.add(bulb);
+
+const tracer = new GpuSceneBVH().build(scene, { filter: (m) => !m.userData.noTrace });
+
+// ---------------------------------------------------------------- DDGI volumes (full baseline + Mobile-DDGI)
+const counts = [8, 6, 8];
+const spacing = V(4 / 8, 3 / 6, 4 / 8);
+const origin = V(-2, 0, -2).addScaledVector(spacing, 0.5);
+const volumeOpts = { tracer, origin, spacing, counts, lights: [light], raysPerProbe: 64, rng };
+const ddgiFull = new DdgiProbeVolume({ ...volumeOpts, budget: 0 });
+const ddgiMobile = new DdgiProbeVolume({ ...volumeOpts, budget: Math.round(0.1 * ddgiFull.probeCount), policy: "importance" });
+// Materials sample a proxy uniform set that is pointed at either volume (split-screen comparison).
+const proxy = { uniforms: Object.fromEntries(Object.keys(ddgiFull.uniforms).map((k) => [k, { value: ddgiFull.uniforms[k].value }])) };
+const bindVolume = (vol) => {
+  for (const k in proxy.uniforms) proxy.uniforms[k].value = vol.uniforms[k].value;
+};
+for (const m of materials) patchDdgiMaterial(m, proxy);
+
+// Probe importance visualisation (Mobile-DDGI Fig. 2a: rho colour-coded red -> green).
+const probeGeo = new THREE.BufferGeometry();
+const probePos = new Float32Array(ddgiMobile.probeCount * 3);
+const probeCol = new Float32Array(ddgiMobile.probeCount * 3);
+for (let p = 0; p < ddgiMobile.probeCount; p++) ddgiMobile.probePosition(p).toArray(probePos, p * 3);
+probeGeo.setAttribute("position", new THREE.BufferAttribute(probePos, 3));
+probeGeo.setAttribute("color", new THREE.BufferAttribute(probeCol, 3));
+const probePoints = new THREE.Points(probeGeo, new THREE.PointsMaterial({ size: 5, sizeAttenuation: false, vertexColors: true, toneMapped: false }));
+probePoints.visible = false;
+scene.add(probePoints);
+
+// ---------------------------------------------------------------- Path tracing: plain vs MobileRC cache
+const PT_SCALE = QA ? 0.25 : 0.4;
+const cacheOpts = { tracer, lights: [light], resolution: 24, trainingPaths: [48, 32], maxBounces: 6, rng };
+const cache = new RadianceCacheSH(cacheOpts);
+const plainPT = new RadianceCacheSH({ ...cacheOpts, trainingPaths: [1, 1] });
+const sizePT = () => {
+  const w = Math.max(32, Math.round(innerWidth * PT_SCALE)), h = Math.max(24, Math.round(innerHeight * PT_SCALE));
+  cache.setSize(w, h);
+  plainPT.setSize(w, h);
+};
+sizePT();
+const display = new FullScreenQuad(
+  new THREE.ShaderMaterial({
+    uniforms: { tLeft: { value: null }, tRight: { value: null } },
+    vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+    fragmentShader: `uniform sampler2D tLeft; uniform sampler2D tRight; varying vec2 vUv;
+      void main() {
+        vec3 c = vUv.x < 0.5 ? texture2D(tLeft, vUv).rgb : texture2D(tRight, vUv).rgb;
+        gl_FragColor = vec4(c, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }),
+);
+
+// ---------------------------------------------------------------- Δ vs full DDGI (irradiance images, on demand)
+const errRT = new THREE.WebGLRenderTarget(96, 64, { type: THREE.FloatType });
+const errMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  uniforms: proxy.uniforms,
+  vertexShader: "out vec3 vW; out vec3 vN; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = mat3(modelMatrix) * normal; gl_Position = projectionMatrix * viewMatrix * w; }",
+  fragmentShader: `precision highp float;\n${DDGI_GLSL}\nin vec3 vW; in vec3 vN; layout(location = 0) out vec4 o;
+    void main() { vec3 n = normalize(vN); vec3 v = normalize(cameraPosition - vW); if (dot(n, v) < 0.0) n = -n; o = vec4(ddgiSampleIrradiance(vW, n, v), 1.0); }`,
+});
+const irradianceImage = (vol) => {
+  bindVolume(vol);
+  const bg = scene.background;
+  scene.background = null;
+  scene.overrideMaterial = errMat;
+  probePoints.visible = false;
+  renderer.setRenderTarget(errRT);
+  renderer.clear();
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  scene.overrideMaterial = null;
+  scene.background = bg;
+  probePoints.visible = ui.showProbes && ui.mode === "ddgi";
+  const buf = new Float32Array(96 * 64 * 4);
+  renderer.readRenderTargetPixels(errRT, 0, 0, 96, 64, buf);
+  return buf;
+};
+const measureDelta = () => {
+  const a = irradianceImage(ddgiMobile), b = irradianceImage(ddgiFull);
+  let n = 0, d = 0;
+  for (let i = 0; i < a.length; i += 4) for (let c = 0; c < 3; c++) { n += (a[i + c] - b[i + c]) ** 2; d += b[i + c] ** 2; }
+  return Math.sqrt(n / Math.max(d, 1e-12));
+};
+
+// ---------------------------------------------------------------- UI
+const ui = { mode: "ddgi", budget: 10, speed: 0.6, gi: 1, paused: QA, showProbes: false, measure: false, delta: null };
+const $ = (id) => document.getElementById(id);
+const setActive = (a, b, on) => { $(a).classList.toggle("active", on); $(b).classList.toggle("active", !on); };
+function setMode(mode) {
+  ui.mode = mode;
+  setActive("btn-ddgi", "btn-pt", mode === "ddgi");
+  $("label-left").textContent = mode === "ddgi" ? "Full DDGI" : "Path tracing (6 bounces)";
+  $("label-right").textContent = mode === "ddgi" ? "Mobile-DDGI" : "Path tracing + MobileRC cache";
+  cache.resetAccumulation();
+  plainPT.resetAccumulation();
+}
+$("btn-ddgi").onclick = () => setMode("ddgi");
+$("btn-pt").onclick = () => setMode("pt");
+$("s-budget").oninput = (e) => {
+  ui.budget = +e.target.value;
+  ddgiMobile.budget = Math.max(1, Math.round((ui.budget / 100) * ddgiMobile.probeCount));
+  $("v-budget").textContent = `${ui.budget}%`;
+};
+$("btn-importance").onclick = () => { ddgiMobile.policy = "importance"; setActive("btn-importance", "btn-rr", true); };
+$("btn-rr").onclick = () => { ddgiMobile.policy = "roundRobin"; setActive("btn-importance", "btn-rr", false); };
+$("btn-probes").onclick = () => { ui.showProbes = !ui.showProbes; $("btn-probes").classList.toggle("active", ui.showProbes); };
+$("btn-err").onclick = () => { ui.measure = !ui.measure; $("btn-err").classList.toggle("active", ui.measure); if (!ui.measure) ui.delta = null; };
+$("s-speed").oninput = (e) => { ui.speed = +e.target.value; $("v-speed").textContent = ui.speed.toFixed(2); };
+$("s-gi").oninput = (e) => {
+  ui.gi = +e.target.value;
+  $("v-gi").textContent = ui.gi.toFixed(2);
+  for (const m of materials) m.userData.ddgiUniforms.ddgiIntensity.value = ui.gi;
+};
+$("btn-pause").onclick = () => { ui.paused = !ui.paused; $("btn-pause").classList.toggle("active", ui.paused); };
+$("btn-reset").onclick = () => { cache.resetCache(renderer); cache.resetAccumulation(); };
+$("btn-pause").classList.toggle("active", ui.paused);
+controls.addEventListener("change", () => { cache.resetAccumulation(); plainPT.resetAccumulation(); });
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  sizePT();
+});
+
+// ---------------------------------------------------------------- frame loop
+let lightT = 0.8;
+let frame = 0;
+let last = performance.now();
+let fps = 0;
+const placeLight = (t) => {
+  light.position.set(1.2 * Math.cos(t), 2.2 + 0.45 * Math.sin(t * 1.7), 1.2 * Math.sin(t) - 0.1);
+  light.color.setHSL((0.08 + t * 0.05) % 1, 0.75, 0.62);
+  bulb.material.color.copy(light.color);
+  light.updateMatrixWorld();
+};
+placeLight(lightT);
+
+function renderDdgi() {
+  const t0 = performance.now();
+  ddgiFull.update(renderer, camera);
+  const tFull = performance.now();
+  ddgiMobile.update(renderer, camera);
+  const tMobile = performance.now();
+  if (ui.measure && frame % 15 === 0) ui.delta = measureDelta();
+  if (ui.showProbes) {
+    for (let p = 0; p < ddgiMobile.probeCount; p++) {
+      const r = ddgiMobile.importance[p];
+      probeCol[p * 3] = 1 - r;
+      probeCol[p * 3 + 1] = r;
+      probeCol[p * 3 + 2] = ddgiMobile.selected[p] ? 1 : 0.1;
+    }
+    probeGeo.attributes.color.needsUpdate = true;
+  }
+  probePoints.visible = ui.showProbes;
+  const w = renderer.domElement.width, h = renderer.domElement.height;
+  const pr = renderer.getPixelRatio();
+  renderer.setScissorTest(true);
+  bindVolume(ddgiFull);
+  renderer.setScissor(0, 0, w / pr / 2, h / pr);
+  renderer.render(scene, camera);
+  bindVolume(ddgiMobile);
+  renderer.setScissor(w / pr / 2, 0, w / pr / 2, h / pr);
+  renderer.render(scene, camera);
+  renderer.setScissorTest(false);
+  const f = ddgiFull.stats, m = ddgiMobile.stats;
+  return (
+    `<b>Full DDGI</b>  ${ddgiFull.probeCount} probes\n  ${f.rays} rays/frame  submit ${(tFull - t0).toFixed(1)} ms\n` +
+    `<b>Mobile-DDGI</b> ${ddgiMobile.policy === "importance" ? "ρ = w_ref·w_dist·w_center" : "round-robin"}\n` +
+    `  ${m.probesUpdated} probes  ${m.rays} rays/frame (${((100 * m.rays) / Math.max(1, f.rays)).toFixed(1)}%)\n` +
+    `  freshman ${m.freshman}  prioritised ${m.prioritized}  round-robin ${m.roundRobin}\n` +
+    `  referenced ${m.referenced}  submit ${(tMobile - tFull).toFixed(1)} ms\n` +
+    `  Δ vs full ${ui.delta === null ? "(off)" : `${ui.delta.toFixed(3)} rel. RMSE (${(-20 * Math.log10(ui.delta)).toFixed(1)} dB)`}\n` +
+    `  memory ${(ddgiFull.memoryBytes / 1024) | 0} KiB per volume`
+  );
+}
+
+function renderPathTraced(lightMoved) {
+  if (lightMoved) {
+    cache.resetAccumulation();
+    plainPT.resetAccumulation();
+  }
+  const t0 = performance.now();
+  const left = plainPT.render(renderer, camera, { useCache: false });
+  const t1 = performance.now();
+  cache.train(renderer, camera);
+  const t2 = performance.now();
+  const right = cache.render(renderer, camera, { useCache: true });
+  const t3 = performance.now();
+  display.material.uniforms.tLeft.value = left;
+  display.material.uniforms.tRight.value = right;
+  renderer.setRenderTarget(null);
+  display.render(renderer);
+  const mem = cache.memoryBytes;
+  return (
+    `<b>Path tracing</b> ${cache.outputTarget.width}x${cache.outputTarget.height}  ${plainPT.frame} spp\n  submit ${(t1 - t0).toFixed(1)} ms\n` +
+    `<b>+ MobileRC cache</b> (terminates at 2nd hit)\n  ${cache.frame} spp  train ${(t2 - t1).toFixed(1)} ms  render ${(t3 - t2).toFixed(1)} ms\n` +
+    `  ${cache.trainSteps} training steps  ${cache.sampleCount} samples/step  H_max 16\n` +
+    `  grid ${cache.voxels.join("x")} voxels  ${cache.vertexCount} vertices x 9 SH\n` +
+    `  memory cache ${(mem.cache / 1024) | 0} KiB  training ${(mem.training / 1024) | 0} KiB`
+  );
+}
+
+function animate() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - last) / 1000);
+  fps = fps * 0.9 + (1 / Math.max(dt, 1e-3)) * 0.1;
+  last = now;
+  const moved = !ui.paused && ui.speed > 0;
+  if (moved) {
+    lightT += dt * ui.speed;
+    placeLight(lightT);
+  }
+  controls.update();
+  const text = ui.mode === "ddgi" ? renderDdgi() : renderPathTraced(moved);
+  if (frame % 10 === 0) $("stats").innerHTML = `${text}\n<b>${fps.toFixed(0)} fps</b>`;
+  frame++;
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+window.__EXAMPLE__ = { THREE, renderer, scene, camera, controls, tracer, light, ddgiFull, ddgiMobile, cache, plainPT, ui, setMode, measureDelta };
+</script>
+</body>
+</html>

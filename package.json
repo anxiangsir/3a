@@ -1,0 +1,113 @@
+{
+  "name": "3a",
+  "version": "0.6.0",
+  "description": "3a.js \u2014 Web action-combat & open-world game runtime library (core, coach, hud, action-3d, vehicle-3d, fsm-2d)",
+  "type": "module",
+  "main": "./build/3a.module.js",
+  "module": "./build/3a.module.js",
+  "types": "./types/index.d.ts",
+  "bin": {
+    "3a": "./bin/3a.mjs"
+  },
+  "files": [
+    "bin",
+    "build",
+    "!build/*.map",
+    "types",
+    "src",
+    "packages",
+    "scripts/cli-tools.mjs",
+    "scripts/qa-runner.mjs",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./build/3a.module.js"
+    },
+    "./core": {
+      "types": "./types/core.d.ts",
+      "default": "./build/3a.core.module.js"
+    },
+    "./coach": {
+      "types": "./types/coach.d.ts",
+      "default": "./build/3a.coach.module.js"
+    },
+    "./hud": {
+      "types": "./types/hud.d.ts",
+      "default": "./build/3a.hud.module.js"
+    },
+    "./qa": {
+      "types": "./types/qa.d.ts",
+      "default": "./build/3a.qa.module.js"
+    },
+    "./optimize": {
+      "types": "./types/optimize.d.ts",
+      "default": "./packages/optimize/index.js"
+    },
+    "./3d": {
+      "types": "./types/action-3d.d.ts",
+      "default": "./build/3a.3d.module.js"
+    },
+    "./action-3d": {
+      "types": "./types/action-3d.d.ts",
+      "default": "./build/3a.3d.module.js"
+    },
+    "./vehicle": {
+      "types": "./types/vehicle-3d.d.ts",
+      "default": "./build/3a.vehicle.module.js"
+    },
+    "./vehicle-3d": {
+      "types": "./types/vehicle-3d.d.ts",
+      "default": "./build/3a.vehicle.module.js"
+    },
+    "./2d": {
+      "types": "./types/fsm-2d.d.ts",
+      "default": "./build/3a.2d.module.js"
+    },
+    "./fsm-2d": {
+      "types": "./types/fsm-2d.d.ts",
+      "default": "./build/3a.2d.module.js"
+    },
+    "./t1": {
+      "types": "./types/t1.d.ts",
+      "default": "./build/3a.t1.module.js"
+    },
+    "./build/*": "./build/*",
+    "./types/*": "./types/*",
+    "./src/*": "./src/*",
+    "./packages/*": "./packages/*"
+  },
+  "scripts": {
+    "build": "bun scripts/build.mjs",
+    "build:pages": "bun scripts/build-pages.mjs",
+    "serve": "bun scripts/serve.mjs",
+    "verify": "bun tests/verify-core.mjs && bun tests/test-action3d-perf.mjs && bun tests/test-v050.mjs && bun tests/test-v060-encounters.mjs && bun tests/test-replay-and-alloc.mjs && bun tests/test-optimize.mjs",
+    "test:perf": "bun tests/test-action3d-perf.mjs",
+    "test:vfx": "bun tests/test-vfx-metrics.mjs",
+    "test:physics": "bun tests/test-nextgen-physics.mjs",
+    "test:gfx": "bun tests/test-classical-gfx-all.mjs",
+    "test:papers": "bun tests/test-papers.mjs",
+    "test:fable": "bun tests/test-limb-ik-gait.mjs && bun tests/test-spine-deform.mjs && bun tests/test-flow-field-nav.mjs && bun tests/test-wfc-chunk-gen.mjs && bun tests/test-first-person-rig.mjs && bun tests/test-cutscene-director.mjs && bun tests/test-stylize-passes.mjs && bun tests/test-perf-governor.mjs && bun tests/test-synth-audio.mjs && bun tests/test-gamepad-rumble.mjs && bun tests/test-traffic-system.mjs && bun tests/test-aircraft-physics.mjs && bun tests/test-sakuga-fx-2d.mjs",
+    "test:replay": "bun tests/test-replay-and-alloc.mjs",
+    "test:e2e": "bun tests/e2e-browser.mjs",
+    "test:e2e:update": "bun tests/e2e-browser.mjs --update",
+    "qa": "bun run build && bun run verify && bun run test:e2e",
+    "qa:examples": "bun bin/3a.mjs qa --all-examples"
+  },
+  "dependencies": {
+    "three": "^0.186.1",
+    "three-mesh-bvh": "^0.9.16"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "fflate": "0.8.3",
+    "meshoptimizer": "1.3.0",
+    "pixelmatch": "^8.0.0",
+    "playwright-core": "^1.65.1",
+    "pngjs": "^7.0.0",
+    "sharp": "0.35.5"
+  }
+}

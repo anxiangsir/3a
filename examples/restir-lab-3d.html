@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="./shared/i18n.js"></script>
+<title>3a.js ReSTIR Lab — Hundreds of Flash Lights: ReSTIR DI, Compatibility-Guided Neighbors, ReSTCV, ReSTIR GI</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./shared/lab.css">
+<style>
+  .hud-top { max-width: 600px; }
+  .panel { width: 300px; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+  .modes .mini-btn { text-align: left; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/examples/jsm/",
+    "three-mesh-bvh": "../vendor/three-mesh-bvh/src/index.js",
+    "3a/core": "../build/3a.core.module.js",
+    "3a/3d": "../build/3a.3d.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div class="hud-top">
+  <h1>ReSTIR Lab · 数百个彩色火花光源的实时直接光照</h1>
+  <p>ReSTIR DI (Bitterli 2020) · Compatibility-Guided Neighbors (Junkins 2026) · ReSTCV (Shi 2026) · ReSTIR GI (Ouyang 2021) — rays via GpuSceneBVH</p>
+</div>
+<div class="panel">
+  <div class="sec-title">Lighting mode</div>
+  <div class="modes" id="modes">
+    <button class="mini-btn" data-mode="topn" type="button">Top-N PointLights</button>
+    <button class="mini-btn" data-mode="ris" type="button">RIS (no reuse)</button>
+    <button class="mini-btn" data-mode="restir" type="button">ReSTIR DI</button>
+    <button class="mini-btn" data-mode="r2" type="button">+ R2 neighbors</button>
+    <button class="mini-btn" data-mode="r3" type="button">+ R3 ReSTCV</button>
+    <button class="mini-btn" data-mode="gi" type="button">+ ReSTIR GI</button>
+  </div>
+  <div class="sec-title">Scene</div>
+  <div class="row">
+    <div class="row-head"><span>火花生成率 / s</span><span id="v-rate">180</span></div>
+    <input id="s-rate" type="range" min="20" max="400" step="10" value="180">
+  </div>
+  <div class="row">
+    <div class="row-head"><span>Internal resolution scale</span><span id="v-res">0.50</span></div>
+    <input id="s-res" type="range" min="0.25" max="1" step="0.05" value="0.5">
+  </div>
+  <div class="modes">
+    <button class="mini-btn" id="btn-freeze" type="button">Freeze + measure</button>
+    <button class="mini-btn" id="btn-view" type="button">View: composite</button>
+  </div>
+  <div class="sec-title">Stats</div>
+  <div class="stats" id="stats">…</div>
+</div>
+<div class="hint"><b>拖拽</b> 环绕观察 · <b>Freeze + measure</b> 冻结火花并累计精确参考 (逐光源阴影射线求和)，实时显示各模式误差 · <b>?qa=1</b> 固定种子</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { GpuSceneBVH, createSeededRng, FlashLights, ReSTIRDirectLighting, ManyLightBuffer, ReSTIRGI } from "3a/3d";
+import { applySky } from "./shared/look.js";
+
+const QA = new URLSearchParams(location.search).has("qa");
+const rng = createSeededRng(QA ? 1234 : 99);
+
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+document.getElementById("app").appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+// Backdrop only: the G-buffer pass strips background/fog, so the ReSTIR output and its reference are unchanged.
+applySky(renderer, scene, "studio", { environment: false, fog: false });
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 120);
+camera.position.set(6.4, 4.6, 7.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1, 0);
+controls.maxPolarAngle = 1.45;
+controls.minDistance = 4;
+controls.maxDistance = 11.5; // stay inside the wall ring
+controls.autoRotate = !QA;
+controls.autoRotateSpeed = 0.35;
+controls.update();
+scene.add(new THREE.HemisphereLight(0x223044, 0x0a0806, 0.12));
+
+// ---------------------------------------------------------------- procedural arena (all static, traced by GpuSceneBVH)
+const arena = new THREE.Group();
+scene.add(arena);
+const std = (color, roughness = 0.8, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const put = (geo, mat, x, y, z, ry = 0) => {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.rotation.y = ry;
+  arena.add(m);
+  return m;
+};
+put(new THREE.CylinderGeometry(13, 13, 0.4, 64), std(0x6d6a66, 0.92), 0, -0.2, 0);
+for (let i = 0; i < 28; i++) {
+  const a = (i / 28) * Math.PI * 2;
+  put(new THREE.BoxGeometry(2.9, 3.2 + (i % 3) * 0.8, 0.8), std(0x7c7468, 0.85), Math.cos(a) * 12.4, 1.6, Math.sin(a) * 12.4, -a + Math.PI / 2);
+}
+for (let i = 0; i < 8; i++) {
+  const a = (i / 8) * Math.PI * 2 + 0.2;
+  put(new THREE.CylinderGeometry(0.45, 0.55, 5, 18), std(0xa49c8e, 0.7), Math.cos(a) * 7.5, 2.5, Math.sin(a) * 7.5);
+}
+put(new THREE.BoxGeometry(2.2, 1.3, 2.2), std(0x8a3a2a, 0.6), -3, 0.65, 2.2, 0.4);
+put(new THREE.BoxGeometry(1.4, 2.6, 1.4), std(0x2a5a8a, 0.5), 3.4, 1.3, -2.4, -0.3);
+put(new THREE.SphereGeometry(1.1, 40, 24), std(0xd8d8d8, 0.25, 1.0), 0.6, 1.1, 0.4);
+put(new THREE.TorusKnotGeometry(0.7, 0.22, 120, 16), std(0xe0c060, 0.35, 0.6), -4.6, 1.4, -3.8);
+const debris = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), std(0xffffff, 0.75), 260);
+{
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), s = new THREE.Vector3(), c = new THREE.Color();
+  for (let i = 0; i < debris.count; i++) {
+    const k = 0.12 + rng() * 0.3, a = rng() * Math.PI * 2, r = 2 + rng() * 9;
+    debris.setMatrixAt(i, m.compose(p.set(Math.cos(a) * r, k * 0.4, Math.sin(a) * r), q.setFromEuler(e.set(rng() * 3, rng() * 3, rng() * 3)), s.set(k, k * (0.5 + rng()), k)));
+    debris.setColorAt(i, c.setHSL(0.05 + rng() * 0.12, 0.25, 0.35 + rng() * 0.3));
+  }
+}
+arena.add(debris);
+// Fire braziers (emissive bowls; their flames are flash lights).
+const braziers = [];
+for (let i = 0; i < 6; i++) {
+  const a = (i / 6) * Math.PI * 2;
+  const pos = new THREE.Vector3(Math.cos(a) * 5.2, 0, Math.sin(a) * 5.2);
+  put(new THREE.CylinderGeometry(0.5, 0.25, 0.7, 20), std(0x3a3430, 0.6, 0.4), pos.x, 0.35, pos.z);
+  const coal = put(new THREE.CircleGeometry(0.45, 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x110500, emissive: 0xff5a10, emissiveIntensity: 2.5 }), pos.x, 0.71, pos.z);
+  coal.userData.coal = true;
+  braziers.push(pos.setY(0.9));
+}
+const tracer = new GpuSceneBVH({ defaultRoughness: 0.8 }).build(arena);
+
+// ---------------------------------------------------------------- flashes: FlashLights feeds either 8 PointLights or all flashes to ReSTIR
+const TOP_N = 8;
+const flashes = new FlashLights(scene, TOP_N, []);
+const lights = new ManyLightBuffer(2048);
+const sparkMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.05, 8, 6),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 2048);
+sparkMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(2048 * 3), 3);
+sparkMesh.frustumCulled = false;
+scene.add(sparkMesh);
+const palette = [[6, 0.9, 0.15], [0.2, 5, 1.2], [0.3, 1.2, 6], [5, 3.4, 0.4], [4.5, 0.4, 5], [0.4, 4.2, 4.6]];
+const _p = new THREE.Vector3();
+let spawnAcc = 0;
+function spawn(dt, rate) {
+  spawnAcc += dt * rate;
+  while (spawnAcc >= 1) {
+    spawnAcc -= 1;
+    const life = 0.5 + rng() * 1.6;
+    if (rng() < 0.45) {
+      // fire: orange/red, short radius, rising from a brazier
+      const b = braziers[(rng() * braziers.length) | 0];
+      _p.set(b.x + (rng() - 0.5) * 0.5, b.y + rng() * 0.3, b.z + (rng() - 0.5) * 0.5);
+      const k = 2 + rng() * 3;
+      flashes.add(_p, [k, k * (0.25 + rng() * 0.25), k * 0.05], 2.5 + rng() * 2, 2, life);
+      flashes.list[flashes.list.length - 1].v = new THREE.Vector3((rng() - 0.5) * 0.4, 0.8 + rng() * 1.2, (rng() - 0.5) * 0.4);
+    } else {
+      // sparks: saturated random colors, ballistic
+      const a = rng() * Math.PI * 2, r = 1 + rng() * 9;
+      _p.set(Math.cos(a) * r, 0.2 + rng() * 2.5, Math.sin(a) * r);
+      const c = palette[(rng() * palette.length) | 0];
+      flashes.add(_p, c.slice(), 2 + rng() * 3, 2, life);
+      flashes.list[flashes.list.length - 1].v = new THREE.Vector3((rng() - 0.5) * 3, 1 + rng() * 3, (rng() - 0.5) * 3);
+    }
+  }
+}
+const _m = new THREE.Matrix4(), _c = new THREE.Color();
+function stepFlashes(dt) {
+  for (const x of flashes.list) {
+    if (!x.v) continue;
+    x.v.y -= 2.5 * dt;
+    x.p.addScaledVector(x.v, dt);
+    if (x.p.y < 0.08) { x.p.y = 0.08; x.v.y = Math.abs(x.v.y) * 0.4; }
+  }
+  flashes.update(dt);
+  let n = 0;
+  for (const x of flashes.list) {
+    if (n >= sparkMesh.count) break;
+    const s = Math.max(0, x.now);
+    _m.makeScale(0.6 + s, 0.6 + s, 0.6 + s).setPosition(x.p);
+    sparkMesh.setMatrixAt(n, _m);
+    const top = Math.max(...x.color);
+    sparkMesh.setColorAt(n, _c.setRGB((x.color[0] / top) * s * 3, (x.color[1] / top) * s * 3, (x.color[2] / top) * s * 3));
+    n++;
+  }
+  for (let i = n; i < Math.min(sparkMesh.count, n + 64); i++) sparkMesh.setMatrixAt(i, _m.makeScale(0, 0, 0));
+  sparkMesh.instanceMatrix.needsUpdate = true;
+  sparkMesh.instanceColor.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------- ReSTIR passes + composer
+let resScale = 0.5;
+const internalSize = () => {
+  const d = renderer.getDrawingBufferSize(new THREE.Vector2());
+  return [Math.max(64, Math.round(d.x * resScale)), Math.max(64, Math.round(d.y * resScale))];
+};
+let [iw, ih] = internalSize();
+const restir = new ReSTIRDirectLighting(renderer, {
+  tracer, lights, width: iw, height: ih, initialCandidates: 8, spatialNeighbors: 2, spatialRadius: 24, rng,
+});
+const gi = new ReSTIRGI(renderer, { direct: restir, spatialNeighbors: 2, spatialRadius: 24, rng });
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+composer.setPixelRatio(renderer.getPixelRatio());
+composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const composite = restir.createCompositePass({ indirect: null });
+composer.addPass(composite);
+composer.addPass(new OutputPass());
+
+const MODES = {
+  topn: { label: "Top-N PointLights" },
+  ris: { label: "RIS", temporal: false, spatialPasses: 0 },
+  restir: { label: "ReSTIR DI", temporal: true, spatialPasses: 1, neighborSelection: "random" },
+  r2: { label: "ReSTIR + R2", temporal: true, spatialPasses: 1, neighborSelection: "compatibility" },
+  r3: { label: "ReSTIR + R2 + R3", temporal: true, spatialPasses: 1, neighborSelection: "compatibility", controlVariates: true },
+  gi: { label: "R2 + R3 + GI", temporal: true, spatialPasses: 1, neighborSelection: "compatibility", controlVariates: true, gi: true },
+};
+let mode = "";
+function setMode(m) {
+  mode = m;
+  const cfg = MODES[m];
+  document.querySelectorAll("#modes .mini-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+  if (m === "topn") {
+    flashes.attachManyLights(null);
+    composite.enabled = false;
+  } else {
+    if (!flashes.manyLights) flashes.attachManyLights(lights);
+    composite.enabled = true;
+    restir.temporal = cfg.temporal;
+    restir.spatialPasses = cfg.spatialPasses;
+    restir.neighborSelection = cfg.neighborSelection ?? "random";
+    restir.controlVariates = !!cfg.controlVariates;
+    restir.resetHistory();
+    composite.indirect = cfg.gi ? gi : null;
+    gi.resetHistory();
+  }
+  errHist.length = 0;
+}
+document.querySelectorAll("#modes .mini-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+
+let rate = 180;
+document.getElementById("s-rate").addEventListener("input", (e) => {
+  rate = +e.target.value;
+  document.getElementById("v-rate").textContent = rate;
+});
+document.getElementById("s-res").addEventListener("input", (e) => {
+  resScale = +e.target.value;
+  document.getElementById("v-res").textContent = resScale.toFixed(2);
+  [iw, ih] = internalSize();
+  restir.setSize(iw, ih);
+  refState.done = false;
+});
+let frozen = QA;
+const refState = { done: false, started: false };
+const freezeBtn = document.getElementById("btn-freeze");
+const syncFreeze = () => {
+  freezeBtn.classList.toggle("active", frozen);
+  controls.autoRotate = !frozen && !QA;
+  refState.done = false;
+  refState.started = false;
+  errHist.length = 0;
+};
+freezeBtn.addEventListener("click", () => { frozen = !frozen; syncFreeze(); });
+const views = ["composite", "direct", "reference"];
+let viewIdx = 0;
+document.getElementById("btn-view").addEventListener("click", (e) => {
+  viewIdx = (viewIdx + 1) % views.length;
+  composite.view = views[viewIdx];
+  e.target.textContent = `View: ${views[viewIdx]}`;
+});
+controls.addEventListener("start", () => { refState.done = false; refState.started = false; });
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  [iw, ih] = internalSize();
+  restir.setSize(iw, ih);
+  refState.done = false;
+});
+
+// ---------------------------------------------------------------- live error vs the exact all-lights reference (frozen frame)
+const errHist = [];
+let outBuf = null, refBuf = null;
+const toFloat = THREE.DataUtils.fromHalfFloat;
+function measure() {
+  const w = restir.width, h = restir.height, n = w * h;
+  if (!outBuf || outBuf.length !== n * 4) { outBuf = new Uint16Array(n * 4); refBuf = new Float32Array(n * 4); }
+  renderer.readRenderTargetPixels(restir.output, 0, 0, w, h, outBuf);
+  renderer.readRenderTargetPixels(restir.reference, 0, 0, w, h, refBuf);
+  let smape = 0, chroma = 0, cnt = 0;
+  for (let p = 0; p < n; p += 3) {
+    const i = p * 4;
+    const r = refBuf[i], g = refBuf[i + 1], b = refBuf[i + 2];
+    const lr = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (!(lr > 0.02)) continue;
+    const R = toFloat(outBuf[i]), G = toFloat(outBuf[i + 1]), B = toFloat(outBuf[i + 2]);
+    const li = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    smape += Math.abs(li - lr) / (li + lr + 1e-4);
+    chroma += Math.hypot(R - li - (r - lr), G - li - (g - lr), B - li - (b - lr)) / lr;
+    cnt++;
+  }
+  errHist.push({ smape: (100 * smape) / cnt, chroma: chroma / cnt });
+  if (errHist.length > 12) errHist.shift();
+}
+
+const stats = { fps: 0, ms: 0, smape: NaN, chroma: NaN, lights: 0 };
+const statsEl = document.getElementById("stats");
+function showStats() {
+  const avg = (k) => errHist.length ? errHist.reduce((s, e) => s + e[k], 0) / errHist.length : NaN;
+  stats.smape = avg("smape");
+  stats.chroma = avg("chroma");
+  stats.lights = flashes.list.length;
+  const refLine = mode === "topn" ? "error: n/a (PointLights have no lighting buffer)"
+    : !frozen ? "error: press Freeze + measure"
+    : !refState.done ? `reference: ${restir.referenceLightsDone}/${lights.lightCount} lights`
+    : `SMAPE vs exact <b>${stats.smape.toFixed(2)}%</b>  chroma err <b>${stats.chroma.toFixed(3)}</b>`;
+  statsEl.innerHTML = `mode <b>${MODES[mode].label}</b>\nactive flashes <b>${stats.lights}</b> (top-N pool ${TOP_N}, buffer overflow ${flashes.overflow ?? 0})\n` +
+    `internal ${restir.width}x${restir.height}, BVH ${tracer.triangleCount} tris\nframe <b>${stats.ms.toFixed(1)} ms</b> (${stats.fps.toFixed(0)} fps)\n${refLine}`;
+}
+
+// ---------------------------------------------------------------- main loop
+const timer = new THREE.Timer();
+let frame = 0;
+// Prime the arena with flashes so the frozen QA frame is fully lit.
+for (let i = 0; i < 90; i++) { spawn(1 / 30, rate); stepFlashes(1 / 30); }
+setMode(QA ? "r3" : "r2");
+syncFreeze();
+function loop() {
+  timer.update();
+  const raw = timer.getDelta();
+  const dt = Math.min(raw, 1 / 20);
+  stats.ms = stats.ms * 0.9 + raw * 1000 * 0.1;
+  stats.fps = 1000 / Math.max(stats.ms, 1e-3);
+  if (!frozen) { spawn(dt, rate); stepFlashes(dt); }
+  else flashes.update(0);
+  controls.update();
+  if (mode !== "topn") {
+    restir.render(scene, camera);
+    if (composite.indirect) gi.render();
+    if (frozen) {
+      if (!refState.started) { restir.resetReference(); refState.started = true; }
+      if (!refState.done) refState.done = restir.accumulateReference(48);
+      else if (frame % 10 === 0) measure();
+    }
+  }
+  composer.render();
+  if (frame % 10 === 0) showStats();
+  frame++;
+  requestAnimationFrame(loop);
+}
+loop();
+
+window.__EXAMPLE__ = { THREE, renderer, scene, camera, controls, composer, restir, gi, flashes, lights, tracer, setMode, stats, get mode() { return mode; } };
+</script>
+</body>
+</html>
