@@ -60,6 +60,7 @@ import {
   Platformer2DController,
   DashFSM2D,
   AirSprintFSM2D,
+  GroundSprintFSM2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -565,7 +566,7 @@ async function testPlatformerAndAudio2D() {
   // AirSprintFSM2D with a mock Silksong host: start -> loop -> end, attack and restart.
   let airEnd = null;
   let airAttacks = 0;
-  let attackQueued = false;
+  let airAttackQueued = false;
   const airHost = {
     hornet: {
       vx: 500, vy: 0, facing: 1, gliding: false, gravityScale: 1, onWall: 0,
@@ -575,7 +576,7 @@ async function testPlatformerAndAudio2D() {
     terrainBelow: () => false,
     onClip: () => {},
     onEnd: (extraVx) => { airEnd = extraVx; },
-    consumeAttack: () => { const q = attackQueued; attackQueued = false; return q; },
+    consumeAttack: () => { const q = airAttackQueued; airAttackQueued = false; return q; },
     queueJump: () => {},
     heroDash: () => {},
     heroJumpPressed: () => {},
@@ -607,7 +608,7 @@ async function testPlatformerAndAudio2D() {
   air.start({ target: 576 });
   airHost.input.held = () => true;
   air.state.attackCooldown = 0;
-  attackQueued = true;
+  airAttackQueued = true;
   air.update(0.01);
   assert.equal(airAttacks, 1);
   assert.equal(air.active, false);
@@ -621,6 +622,95 @@ async function testPlatformerAndAudio2D() {
   air.update(0.01);
   assert.equal(air.state.phase, "start");
   air.cancel();
+
+  // GroundSprintFSM2D with a mock host: run -> skid -> skid2 -> end, turn, bonk and jump antic.
+  let groundEnd = null;
+  let clipDone = false;
+  let jumpQueued = false;
+  let groundAttackQueued = false;
+  let shuttlecockJump = false;
+  const groundHost = {
+    hornet: { x: 100, y: 0, vx: 0, vy: 0, facing: 1, onGround: true, animTime: 0 },
+    input: { held: (code) => code === "KeyC" },
+    audio: { playVoiceTable: () => {}, playSprintSlide: () => {}, playClip: () => {} },
+    onClip: () => {},
+    clipDone: () => clipDone,
+    end: (kind, extraVx) => { groundEnd = { kind, extraVx }; },
+    cancel: () => {},
+    bonkEffects: () => {},
+    startSprintAttack: (s) => { s.phase = "attack"; },
+    updateSprintAttack: () => {},
+    sprintAttackContacts: () => {},
+    wandererRecoilListening: () => false,
+    backflip: () => {},
+    queueJump: () => { jumpQueued = true; },
+    queueAttack: () => { groundAttackQueued = true; },
+    consumeJump: () => { const q = jumpQueued; jumpQueued = false; return q; },
+    consumeAttack: () => { const q = groundAttackQueued; groundAttackQueued = false; return q; },
+    startAirSprintFromGround: () => {},
+    startShuttlecockJump: () => { shuttlecockJump = true; },
+    heroJumpPressed: () => {},
+    performAttack: () => {},
+    wallAtFacing: () => false,
+    blocked: () => false,
+    endShuttlecock: () => {},
+  };
+  const ground = new GroundSprintFSM2D(groundHost, {
+    speed: 840, startSpeed: 1344, maxSpeed: 1920, nudge: 2.4, accelStep: 52.8,
+    grace: 0.3, bonkTime: 0.35, skidDecel: 0.85, skidDecelMoving: 0.95,
+    turnDecel: 0.9, bonkDecel: 0.9, gravity: 2100, maxFallSpeed: 1500,
+  });
+  groundHost.end = (kind, extraVx) => { groundEnd = { kind, extraVx }; ground.clear(); };
+  ground.start(1344, 0, 0.4);
+  assert.equal(ground.state.phase, "run");
+  assert.equal(groundHost.hornet.groundSprint, ground.state);
+  ground.update(0.1);
+  assert.equal(ground.state.phase, "run");
+  assert.ok(groundHost.hornet.vx > 0);
+  groundHost.input.held = () => false;
+  ground.update(0.01);
+  assert.equal(ground.state.phase, "skid1");
+  assert.equal(ground.state.clip, "skid_end_1");
+  clipDone = true;
+  ground.update(0.01);
+  assert.equal(ground.state.phase, "skid2");
+  ground.update(0.01);
+  assert.equal(ground.active, false);
+  assert.equal(groundEnd.kind, "normal");
+
+  groundHost.input.held = (code) => code === "KeyC" || code === "ArrowLeft";
+  clipDone = false;
+  ground.start(1344, 0, 0.4);
+  ground.update(0.01);
+  assert.equal(ground.state.phase, "turn");
+  assert.equal(groundHost.hornet.facing, -1);
+  clipDone = true;
+  ground.update(0.01);
+  assert.equal(ground.state.phase, "run");
+  groundHost.input.held = (code) => code === "KeyC";
+  groundHost.wallAtFacing = () => true;
+  ground.state.sprintTimer = 1;
+  ground.contacts();
+  assert.equal(ground.state.phase, "bonk");
+  assert.notEqual(groundHost.hornet.vx, 0);
+  ground.cancel();
+
+  groundHost.input.held = (code) => code === "KeyC";
+  ground.start(1344, 0, 0.4);
+  jumpQueued = true;
+  ground.update(0.01);
+  assert.equal(ground.state.phase, "jumpAntic");
+  clipDone = true;
+  ground.update(0.01);
+  assert.equal(shuttlecockJump, true);
+  assert.equal(groundEnd.kind, "normal");
+
+  groundHost.input.held = (code) => code === "KeyC";
+  ground.start(1344, 0, 0.4);
+  groundAttackQueued = true;
+  ground.update(0.01);
+  assert.equal(ground.state.phase, "attack");
+  ground.cancel();
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];
