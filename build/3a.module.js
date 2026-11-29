@@ -72757,6 +72757,129 @@ function pickCameraLockArea(areas, rect, currentArea = null) {
     return currentArea;
   return areas.reduce((m, a) => a.priority > m.priority ? a : m);
 }
+// packages/fsm-2d/render/arena-camera-2d.js
+var DEFAULT_RIG = {
+  dampTime: 0.2,
+  dampTimeNormal: 0.2,
+  dampTimeFalling: 0.03,
+  dampTimeSlow: 0.5,
+  dampTimeSlower: 0.75,
+  slowTime: 0.25,
+  sceneMin: [0, -Infinity]
+};
+
+class ArenaCamera2D {
+  constructor({ pixelsPerUnit = 1, dampTime = 0.15, lock = "battle" } = {}) {
+    this.pixelsPerUnit = pixelsPerUnit;
+    this.dampTime = dampTime;
+    this.lock = lock;
+    this.arena = null;
+    this.ux = 0;
+    this.vx = 0;
+    this.uy = 0;
+    this.vy = 0;
+    this.area = null;
+    this.ty = 0;
+    this.tvy = 0;
+    this.tDampY = DEFAULT_RIG.dampTimeNormal;
+    this.slowTimer = 0;
+    this.heroY = 0;
+    this.fallOffset = 0;
+    this.falling = false;
+    this.dampFalling = DEFAULT_RIG.dampTimeFalling;
+    this.camX = 0;
+    this.camY = 0;
+  }
+  configure(arena) {
+    this.arena = arena || null;
+    return this;
+  }
+  update(dt, {
+    heroUx = 0,
+    heroUy = 0,
+    heroVy = 0,
+    onGround = true,
+    area: area2 = null,
+    lockKey = this.lock,
+    freeUx = null,
+    snap = false
+  } = {}) {
+    const arena = this.arena;
+    if (!arena)
+      return this.result();
+    const locks = arena.camLocks || {};
+    const [lo, hi] = area2 ? area2.cam : locks[lockKey] || [-Infinity, Infinity];
+    const target = Math.max(lo, Math.min(hi, freeUx ?? heroUx));
+    if (snap || !(dt > 0)) {
+      this.ux = target;
+      this.vx = 0;
+    } else {
+      [this.ux, this.vx] = smoothDamp(this.ux, target, this.vx, this.dampTime, dt);
+    }
+    this.camX = (this.ux - (arena.refCamX || 0)) * this.pixelsPerUnit;
+    if (!area2) {
+      this.uy = arena.camY || 0;
+      this.camY = 0;
+      this.area = null;
+      this.lock = lockKey;
+      return this.result();
+    }
+    const rig = { ...DEFAULT_RIG, ...arena.cameraRig || {} };
+    const sceneMinY = rig.sceneMin?.[1] ?? -Infinity;
+    const clampY = (y, a = area2) => Math.max(a.cam[2], Math.min(a.cam[3], y));
+    if (snap || !(dt > 0)) {
+      this.area = area2;
+      this.ty = this.uy = Math.max(sceneMinY, clampY(heroUy));
+      this.tvy = this.vy = 0;
+      this.tDampY = rig.dampTimeNormal;
+      this.slowTimer = 0;
+      this.fallOffset = 0;
+      this.falling = false;
+      this.dampFalling = rig.dampTimeFalling;
+    } else {
+      if (area2 !== this.area) {
+        const now4 = clampY(heroUy + this.fallOffset);
+        const before = this.area ? clampY(heroUy + this.fallOffset, this.area) : now4;
+        if (now4 !== before) {
+          this.tDampY = Math.abs(before - now4) > 9 ? rig.dampTimeSlower : rig.dampTimeSlow;
+          this.slowTimer = rig.slowTime;
+        }
+        this.area = area2;
+      }
+      if (this.slowTimer > 0)
+        this.slowTimer -= dt;
+      else if (this.tDampY > rig.dampTimeNormal)
+        this.tDampY -= 0.4 * dt;
+      else if (this.tDampY < rig.dampTimeNormal)
+        this.tDampY = rig.dampTimeNormal;
+      this.falling = !onGround && heroVy > 22 * this.pixelsPerUnit;
+      this.fallOffset = this.falling ? Math.max(-1, this.fallOffset - 4 * dt) : 0;
+      const dest = clampY(heroUy + this.fallOffset);
+      const dy = heroUy - this.heroY;
+      if (dy < -0.001 && this.ty > dest)
+        this.ty = Math.max(dest, this.ty + dy);
+      if (dy > 0.001 && this.ty < dest)
+        this.ty = Math.min(dest, this.ty + dy);
+      [this.ty, this.tvy] = smoothDamp(this.ty, dest, this.tvy, this.tDampY, dt);
+      this.ty = Math.max(sceneMinY, this.ty);
+      if (this.falling) {
+        this.dampFalling = Math.max(0.03, this.dampFalling - dt / 10);
+        [this.uy, this.vy] = smoothDamp(this.uy, this.ty, this.vy, this.dampFalling, dt);
+      } else {
+        [this.uy, this.vy] = smoothDamp(this.uy, this.ty, this.vy, rig.dampTime, dt);
+        this.dampFalling = rig.dampTime;
+      }
+      this.uy = Math.max(sceneMinY, this.uy);
+    }
+    this.heroY = heroUy;
+    this.lock = lockKey;
+    this.camY = ((arena.camY || 0) - this.uy) * this.pixelsPerUnit;
+    return this.result();
+  }
+  result() {
+    return { ux: this.ux, uy: this.uy, camX: this.camX, camY: this.camY, area: this.area };
+  }
+}
 // packages/fsm-2d/render/reanim-2d.js
 var DEG2RAD = Math.PI / 180;
 
@@ -75869,6 +75992,7 @@ export {
   AttackMagnet,
   AsyncTexturePool,
   AssetManager,
+  ArenaCamera2D,
   Arcs,
   ArcadeVehicleController,
   ArWaypointProjector,

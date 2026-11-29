@@ -7,6 +7,7 @@ export function loadImageWithFallback(...args: any[]): Promise<any>;
 export const EASE_2D: Record<string, (t: number) => number>;
 export function smoothDamp(current: number, target: number, currentVelocity: number, smoothTime: number, maxSpeed?: number, dt?: number): { value: number; velocity: number };
 export function pickCameraLockArea(areas: any[], x: number, y: number): any;
+export class ArenaCamera2D { [key: string]: any; constructor(opts?: { pixelsPerUnit?: number; dampTime?: number; lock?: string }); }
 
 export class ReanimPlayer { [key: string]: any; constructor(...args: any[]); }
 export function renderReanimThumbnail(...args: any[]): any;

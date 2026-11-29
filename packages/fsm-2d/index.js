@@ -1,6 +1,7 @@
 // 2D entity-component FSM, 2D physics, platformer controller, lane-grid strategy, asset packs, 2D camera helpers, and Web Audio exports.
 export { streamAssetPack, openAssetPack, loadImageWithFallback } from "./assets/asset-packs.js";
 export { EASE_2D, smoothDamp, pickCameraLockArea } from "./render/camera-2d.js";
+export { ArenaCamera2D } from "./render/arena-camera-2d.js";
 export { ReanimPlayer, renderReanimThumbnail } from "./render/reanim-2d.js";
 export { ClipVoice } from "./audio/clip-voice.js";
 export { SynthAudioBus } from "./audio/synth-audio-bus.js";

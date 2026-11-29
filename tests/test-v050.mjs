@@ -65,6 +65,7 @@ import {
   polygonHitsCircle2D,
   polygonHitsRect2D,
   SynthAudioBus,
+  ArenaCamera2D,
   LaneGrid2D,
   CardDeckBar,
   CollectiblePool2D,
@@ -633,6 +634,34 @@ async function testPlatformerAndAudio2D() {
   const res = cam2d.update(0.02, { targetX: 200, targetY: 0, facing: 1 });
   assert.equal(res.frozen, true);
   assert.ok(Math.abs(cam2d.shakeOffsetX) > 0);
+
+  const arenaCam = new ArenaCamera2D({ pixelsPerUnit: 16, dampTime: 0.1 });
+  arenaCam.configure({
+    refCamX: 31.275,
+    camY: 29,
+    camLocks: { battle: [40, 60] },
+    cameraRig: {
+      dampTime: 0.2, dampTimeNormal: 0.2, dampTimeFalling: 0.03,
+      dampTimeSlow: 0.5, dampTimeSlower: 0.75, slowTime: 0.25, sceneMin: [0, 10],
+    },
+  });
+  let camRes = arenaCam.update(0, { heroUx: 100, heroUy: 15, lockKey: "battle", snap: true });
+  assert.equal(camRes.ux, 60);
+  assert.equal(Math.round(camRes.camX), Math.round((60 - 31.275) * 16));
+  assert.equal(camRes.camY, 0);
+
+  const lockArea = { cam: [0, 5, 12, 18] };
+  camRes = arenaCam.update(0, { heroUx: 3, heroUy: 15, area: lockArea, lockKey: "battle", snap: true });
+  assert.equal(camRes.uy, 15);
+  assert.equal(Math.round(camRes.camY), Math.round((29 - 15) * 16));
+  for (let i = 0; i < 20; i++) {
+    camRes = arenaCam.update(1 / 60, {
+      heroUx: 3, heroUy: 15, heroVy: 100, onGround: false, area: lockArea, lockKey: "battle",
+    });
+  }
+  assert.ok(Number.isFinite(camRes.uy) && camRes.uy >= 12 && camRes.uy <= 18);
+  camRes = arenaCam.update(1 / 60, { heroUx: 3, heroUy: 15, area: null, lockKey: "battle" });
+  assert.equal(camRes.camY, 0);
 
   const slashPoly = [[0, 0], [80, -20], [80, 20]];
   assert.equal(pointInPolygon2D(40, 0, slashPoly), true);
