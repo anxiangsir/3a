@@ -63,6 +63,7 @@ import {
   GroundSprintFSM2D,
   WallSlideFSM2D,
   ChargeSlashFSM2D,
+  AirMoveFSM2D,
   SpriteAnim2D,
   SpriteVfxPool2D,
   Camera2DFx,
@@ -787,6 +788,64 @@ async function testPlatformerAndAudio2D() {
   assert.equal(slash.effectStart, 0.4);
   slash.reset();
   assert.equal(slash.elapsed, -1);
+
+  // AirMoveFSM2D: ground jump, jump cut, double jump, glide and Shuttlecock hand-off.
+  const airMove = new AirMoveFSM2D({
+    jumpRiseTime: 8 / 50, doubleJumpWindup: 4 / 50, doubleJumpRise: 4 / 50,
+    doubleJumpSpeed: 1000, glideGravityScale: 0.1, glideRestore: 5,
+  });
+  const airHornet = {
+    jumpingFromInput: false, jumpVelocity: 0, jumpRiseTimer: 0, jumpHoldTimer: 0, jumpMinHoldTime: 0.04,
+    doubleJumpWindupTimer: 0, doubleJumpRiseTimer: 0, jumpsLeft: 1,
+    glidePrimed: false, gliding: false, gravityScale: 1,
+    vy: 0, vx: 0, onGround: false, onWall: 0, shuttlecock: null, extraAirVx: 0, extraAirDecay: 0,
+    attackAnimTimer: 0,
+  };
+  airMove.groundJump(airHornet, 500);
+  assert.equal(airHornet.jumpingFromInput, true);
+  assert.equal(airHornet.jumpVelocity, 500);
+  assert.equal(airHornet.jumpRiseTimer, 8 / 50);
+  airHornet.vy = -500;
+  airMove.updateJumpCut(airHornet, 0.05, { holdingJump: false });
+  assert.equal(airHornet.vy, -250);
+  assert.equal(airHornet.jumpingFromInput, false);
+
+  airMove.doubleJump(airHornet);
+  assert.equal(airHornet.jumpsLeft, 0);
+  assert.equal(airHornet.doubleJumpWindupTimer, 4 / 50);
+  airHornet.vy = 0;
+  airMove.updateDoubleJump(airHornet, 0.09);
+  assert.equal(airHornet.vy, -1000);
+  airMove.updateDoubleJump(airHornet, 0.09);
+  assert.equal(airHornet.doubleJumpRiseTimer, 0);
+
+  airHornet.vy = 100;
+  airHornet.onGround = false;
+  airHornet.onWall = 0;
+  airMove.primeGlide(airHornet);
+  let glide = airMove.updateGlide(airHornet, 0.016, { holdingJump: true });
+  assert.equal(glide.gliding, true);
+  assert.equal(glide.opened, true);
+  assert.equal(airHornet.gravityScale, 0.1);
+  glide = airMove.updateGlide(airHornet, 0.016, { holdingJump: false });
+  assert.equal(glide.gliding, false);
+  assert.ok(airHornet.gravityScale > 0.1);
+
+  const paused = { paused: false, pause() { this.paused = true; } };
+  airHornet.vy = -100;
+  airMove.startShuttlecock(airHornet, 300, paused);
+  let shuttle = airMove.updateShuttlecock(airHornet, { attackAnimTimer: 0, dashHeld: false });
+  assert.equal(shuttle.active, true);
+  assert.equal(airHornet.vx, 300);
+  airHornet.vy = 100;
+  airHornet.jumpingFromInput = false;
+  airHornet.onGround = false;
+  shuttle = airMove.updateShuttlecock(airHornet, { attackAnimTimer: 0, dashHeld: true });
+  assert.equal(shuttle.ended, true);
+  assert.equal(shuttle.airSprint, true);
+  assert.equal(airHornet.shuttlecock, null);
+  assert.equal(paused.paused, true);
+  assert.equal(airHornet.extraAirVx, 300);
 
   // SpriteAnim2D + SpriteVfxPool2D + Camera2DFx + Polygon hit tests
   const firedEvents = [];
