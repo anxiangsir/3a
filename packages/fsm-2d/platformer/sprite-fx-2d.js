@@ -75,14 +75,23 @@ export function polygonHitsRect2D(poly, rect) {
   return polygonHitsCircle2D(poly, rcx, rcy, rad);
 }
 
-/** Frame-sequence sprite animation player with loop/hold-last & frame event hooks. */
+/**
+ * Frame-sequence sprite animation player with loop/hold-last, LoopSection (`loopStart`),
+ * fixed-frame holds & frame event hooks.
+ *
+ * Clips: `{ frames, fps?, loop?, loopStart?, events? }`. A looping clip plays frame 0 once, then
+ * wraps back to `loopStart` after the last frame (tk2d's LoopSection; e.g. NeedleThrow 0-3 then 1-3).
+ */
 export class SpriteAnim2D {
   constructor(clips = {}) {
-    this.clips = { ...clips }; // { name: { frames: any[], fps?: number, loop?: boolean, events?: Record<number, string> } }
+    this.clips = { ...clips };
     this.clipName = null;
     this.time = 0;
     this.frameIndex = 0;
+    this.loopStart = 0;
+    this.fixedFrame = null;
     this.finished = false;
+    this.onComplete = null;
     this.flipX = false;
     this.flipY = false;
   }
@@ -92,31 +101,57 @@ export class SpriteAnim2D {
     return this;
   }
 
-  play(name, { restart = false, flipX = this.flipX, flipY = this.flipY } = {}) {
+  play(name, { restart = false, flipX = this.flipX, flipY = this.flipY, loopStart = null } = {}) {
     if (this.clipName !== name || restart) {
       this.clipName = name;
       this.time = 0;
       this.frameIndex = 0;
+      this.fixedFrame = null;
       this.finished = false;
+      const clip = this.clips[name];
+      this.loopStart = Math.max(0, loopStart ?? clip?.loopStart ?? 0);
+    } else if (loopStart != null) {
+      this.loopStart = Math.max(0, loopStart);
     }
     this.flipX = flipX;
     this.flipY = flipY;
     return this;
   }
 
+  /** Holds an explicit frame (e.g. a cutscene clip driven outside the animator); update() keeps it. */
+  setFrame(index) {
+    const clip = this.clips[this.clipName];
+    if (!clip?.frames?.length) return this.currentFrame;
+    this.fixedFrame = Math.max(0, Math.min(clip.frames.length - 1, index | 0));
+    this.frameIndex = this.fixedFrame;
+    return this.currentFrame;
+  }
+
+  /** Returns control to the clip clock after setFrame(). */
+  releaseFrame() {
+    this.fixedFrame = null;
+  }
+
   update(dt, onEvent = null) {
     const clip = this.clips[this.clipName];
-    if (!clip || !clip.frames?.length || this.finished) return this.currentFrame;
-    const fps = clip.fps || 12;
+    if (!clip || !clip.frames?.length) return this.currentFrame;
     const count = clip.frames.length;
+    if (this.fixedFrame != null) {
+      this.frameIndex = Math.min(this.fixedFrame, count - 1);
+      return this.currentFrame;
+    }
+    if (this.finished) return this.currentFrame;
+    const fps = clip.fps || 12;
     const prevIdx = this.frameIndex;
     this.time += dt;
     const raw = Math.floor(this.time * fps);
     if (clip.loop !== false) {
-      this.frameIndex = ((raw % count) + count) % count;
+      const start = Math.min(this.loopStart ?? clip.loopStart ?? 0, count - 1);
+      this.frameIndex = raw < count ? Math.max(0, raw) : start + (raw - start) % Math.max(1, count - start);
     } else if (raw >= count - 1) {
       this.frameIndex = count - 1;
       this.finished = true;
+      this.onComplete?.(this.clipName, this.frameIndex);
     } else {
       this.frameIndex = Math.max(0, raw);
     }

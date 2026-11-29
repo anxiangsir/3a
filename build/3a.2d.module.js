@@ -872,7 +872,10 @@ class SpriteAnim2D {
     this.clipName = null;
     this.time = 0;
     this.frameIndex = 0;
+    this.loopStart = 0;
+    this.fixedFrame = null;
     this.finished = false;
+    this.onComplete = null;
     this.flipX = false;
     this.flipY = false;
   }
@@ -880,31 +883,55 @@ class SpriteAnim2D {
     Object.assign(this.clips, map);
     return this;
   }
-  play(name, { restart = false, flipX = this.flipX, flipY = this.flipY } = {}) {
+  play(name, { restart = false, flipX = this.flipX, flipY = this.flipY, loopStart = null } = {}) {
     if (this.clipName !== name || restart) {
       this.clipName = name;
       this.time = 0;
       this.frameIndex = 0;
+      this.fixedFrame = null;
       this.finished = false;
+      const clip = this.clips[name];
+      this.loopStart = Math.max(0, loopStart ?? clip?.loopStart ?? 0);
+    } else if (loopStart != null) {
+      this.loopStart = Math.max(0, loopStart);
     }
     this.flipX = flipX;
     this.flipY = flipY;
     return this;
   }
+  setFrame(index) {
+    const clip = this.clips[this.clipName];
+    if (!clip?.frames?.length)
+      return this.currentFrame;
+    this.fixedFrame = Math.max(0, Math.min(clip.frames.length - 1, index | 0));
+    this.frameIndex = this.fixedFrame;
+    return this.currentFrame;
+  }
+  releaseFrame() {
+    this.fixedFrame = null;
+  }
   update(dt, onEvent = null) {
     const clip = this.clips[this.clipName];
-    if (!clip || !clip.frames?.length || this.finished)
+    if (!clip || !clip.frames?.length)
+      return this.currentFrame;
+    const count = clip.frames.length;
+    if (this.fixedFrame != null) {
+      this.frameIndex = Math.min(this.fixedFrame, count - 1);
+      return this.currentFrame;
+    }
+    if (this.finished)
       return this.currentFrame;
     const fps = clip.fps || 12;
-    const count = clip.frames.length;
     const prevIdx = this.frameIndex;
     this.time += dt;
     const raw = Math.floor(this.time * fps);
     if (clip.loop !== false) {
-      this.frameIndex = (raw % count + count) % count;
+      const start = Math.min(this.loopStart ?? clip.loopStart ?? 0, count - 1);
+      this.frameIndex = raw < count ? Math.max(0, raw) : start + (raw - start) % Math.max(1, count - start);
     } else if (raw >= count - 1) {
       this.frameIndex = count - 1;
       this.finished = true;
+      this.onComplete?.(this.clipName, this.frameIndex);
     } else {
       this.frameIndex = Math.max(0, raw);
     }

@@ -546,6 +546,37 @@ async function testPlatformerAndAudio2D() {
   anim.update(0.3);
   assert.equal(anim.finished, true);
 
+  // LoopSection: play 0..3 once, then wrap to loopStart (NeedleThrow 0-3 -> 1-3).
+  const section = new SpriteAnim2D({
+    chain: { frames: ["a", "b", "c", "d"], fps: 10, loop: true, loopStart: 1 },
+  });
+  section.play("chain");
+  assert.equal(section.frameIndex, 0);
+  const seenFrames = [];
+  for (let i = 0; i < 8; i++) {
+    section.update(0.11);
+    seenFrames.push(section.frameIndex);
+  }
+  assert.deepEqual(seenFrames, [1, 2, 3, 1, 2, 3, 1, 2]);
+  section.play("chain", { restart: true });
+  section.setFrame(2);
+  section.update(0.5);
+  assert.equal(section.frameIndex, 2);
+  section.releaseFrame();
+  section.update(0.11);
+  assert.equal(section.frameIndex, 1);
+
+  let completed = 0;
+  const once = new SpriteAnim2D({ hit: { frames: ["x", "y"], fps: 10, loop: false } });
+  once.onComplete = () => completed++;
+  once.play("hit");
+  once.update(0.05);
+  assert.equal(completed, 0);
+  once.update(0.2);
+  assert.equal(completed, 1);
+  once.update(0.2);
+  assert.equal(completed, 1);
+
   const pool = new SpriteVfxPool2D();
   pool.spawn({ frames: ["a", "b"], x: 10, y: 20, fps: 10 });
   pool.update(0.25);
