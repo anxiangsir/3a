@@ -15,33 +15,33 @@ A zero-bundler web runtime for 3D action combat, open-world traversal, 4-wheel o
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/wukong-tiger-engine/"><img src="./docs/media/tiger.gif" alt="Black Myth: Wukong — Tiger Vanguard" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/wukong-tiger-engine/"><img src="./docs/media/thumb-tiger.jpg" alt="Black Myth: Wukong — Tiger Vanguard" width="100%" /></a><br />
       <a href="https://www.anxiangsir.com/wukong-tiger-engine/"><b>Black Myth: Wukong — Tiger Vanguard</b></a><br />
       <a href="https://github.com/anxiangsir/wukong-tiger-engine">Source ↗</a>
     </td>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/wukong-yanhu/"><img src="./docs/media/yanhu.gif" alt="Black Myth: Wukong — Yin Tiger" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/wukong-yanhu/"><img src="./docs/media/thumb-yanhu.jpg" alt="Black Myth: Wukong — Yin Tiger" width="100%" /></a><br />
       <a href="https://www.anxiangsir.com/wukong-yanhu/"><b>Black Myth: Wukong — Yin Tiger</b></a><br />
       <a href="https://github.com/anxiangsir/wukong-yanhu">Source ↗</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/lego-batman-gotham/"><img src="./docs/media/gotham.gif" alt="LEGO Open World" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/lego-batman-gotham/"><img src="./docs/media/thumb-gotham.jpg" alt="LEGO Open World" width="100%" /></a><br />
       <a href="https://www.anxiangsir.com/lego-batman-gotham/"><b>LEGO 开放世界 (LEGO Open World)</b></a>
     </td>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/wilderness-rally/"><img src="./docs/media/fh5.gif" alt="Wilderness Rally" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/wilderness-rally/"><img src="./docs/media/thumb-fh5.jpg" alt="Wilderness Rally" width="100%" /></a><br />
       <a href="https://www.anxiangsir.com/wilderness-rally/"><b>荒野大飞车 (Wilderness Rally)</b></a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/silksong-beastfly-rebuild/"><img src="./docs/media/silksong.gif" alt="Hollow Knight: Silksong" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/silksong-beastfly-rebuild/"><img src="./docs/media/thumb-silksong.jpg" alt="Hollow Knight: Silksong" width="100%" /></a><br />
       <a href="https://www.anxiangsir.com/silksong-beastfly-rebuild/"><b>Hollow Knight: Silksong</b></a>
     </td>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/pvz-hybrid-edition/"><img src="./docs/media/pvz.gif" alt="PvZ — Hybrid Edition" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/pvz-hybrid-edition/"><img src="./docs/media/thumb-pvz.jpg" alt="PvZ — Hybrid Edition" width="100%" /></a><br />
       <a href="https://www.anxiangsir.com/pvz-hybrid-edition/"><b>植物大战僵尸杂交版 (PvZ — Hybrid Edition)</b></a>
     </td>
   </tr>
