@@ -70,6 +70,7 @@ import {
   CollectiblePool2D,
   applyLayeredDamage,
   Projectile2DSystem,
+  VectorProjectile2DSystem,
   FloatingFeedback2D,
 } from "../packages/fsm-2d/index.js";
 import {
@@ -582,6 +583,50 @@ async function testPlatformerAndAudio2D() {
   pool.update(0.25);
   assert.equal(pool.active.length, 0);
 
+  // Free-flight 2D projectiles: straight, gravity, pierce, one-shot, homing, bounce, lifetime.
+  const straight = new VectorProjectile2DSystem();
+  const shot = straight.spawn({ x: 0, y: 0, vx: 100, radius: 5, life: 1 });
+  straight.update(0.5);
+  assert.equal(Math.round(shot.x), 50);
+  assert.equal(shot.angle, 0);
+
+  const grav = new VectorProjectile2DSystem();
+  const bomb = grav.spawn({ x: 0, y: 0, vx: 0, vy: 0, gravity: 100, life: 2 });
+  grav.update(0.1);
+  assert.ok(bomb.vy > 0);
+  assert.ok(bomb.y > 0);
+
+  const pierceHits = [];
+  const pierce = new VectorProjectile2DSystem();
+  pierce.spawn({ x: 0, y: 0, vx: 100, radius: 5, life: 2, pierce: true, maxHits: 2 });
+  for (let i = 0; i < 25; i++) {
+    pierce.update(0.05, [{ id: "a", x: 50, y: 0, radius: 5 }, { id: "b", x: 100, y: 0, radius: 5 }], (p, t) => pierceHits.push(t.id));
+  }
+  assert.deepEqual(pierceHits, ["a", "b"]);
+
+  const oneShotHits = [];
+  const onceShot = new VectorProjectile2DSystem();
+  onceShot.spawn({ x: 0, y: 0, vx: 100, radius: 5, life: 2 });
+  for (let i = 0; i < 10; i++) {
+    onceShot.update(0.05, [{ id: "a", x: 50, y: 0, radius: 5 }, { id: "b", x: 100, y: 0, radius: 5 }], (p, t) => oneShotHits.push(t.id));
+  }
+  assert.deepEqual(oneShotHits, ["a"]);
+
+  const homingSys = new VectorProjectile2DSystem();
+  const homing = homingSys.spawn({ x: 0, y: 0, vx: 100, vy: 0, radius: 5, life: 2, homing: 10, target: { x: 0, y: 100 } });
+  homingSys.update(0.25);
+  assert.ok(homing.vy > 0);
+
+  const bounceSys = new VectorProjectile2DSystem();
+  const bounce = bounceSys.spawn({ x: 95, y: 0, vx: 100, radius: 5, life: 2, bounce: 1, bounds: { left: 0, right: 100, top: -100, bottom: 100 } });
+  bounceSys.update(0.1);
+  assert.ok(bounce.vx < 0);
+
+  const briefSys = new VectorProjectile2DSystem();
+  const brief = briefSys.spawn({ x: 0, y: 0, vx: 0, life: 0.05 });
+  briefSys.update(0.1);
+  assert.equal(brief.alive, false);
+
   const cam2d = new Camera2DFx({ x: 0, y: 0, lookAheadX: 50 });
   cam2d.addShake(0.8, 1, 0);
   cam2d.addHitstop(0.05);
@@ -600,7 +645,7 @@ async function testPlatformerAndAudio2D() {
   assert.equal(audio.muted, true);
   assert.equal(audio.playSynth("slash"), false); // no WebAudio in headless Bun, must not throw
 
-  console.log("PASS [5/8] 2D PlatformerController, SpriteAnim2D, Camera2DFx, PolygonHit & SynthAudioBus");
+  console.log("PASS [5/8] 2D PlatformerController, SpriteAnim2D, VectorProjectile2DSystem, Camera2DFx, PolygonHit & SynthAudioBus");
 }
 
 async function testLaneGridAndTowerDefense2D() {

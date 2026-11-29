@@ -26,6 +26,7 @@ export class CardDeckBar { [key: string]: any; constructor(opts?: Record<string,
 export class CollectiblePool2D { [key: string]: any; constructor(opts?: Record<string, any>); }
 export function applyLayeredDamage(entity: any, amount: number, opts?: { bypassArmor2?: boolean; chillDuration?: number; explosive?: boolean }): Record<string, any>;
 export class Projectile2DSystem { [key: string]: any; constructor(); }
+export class VectorProjectile2DSystem { [key: string]: any; constructor(opts?: { limit?: number }); }
 export class FloatingFeedback2D { [key: string]: any; constructor(); }
 
 // ---- Vector sakuga VFX (ported from MIT Fable 5.2 works; attributions in THIRD_PARTY_NOTICES.md) ----

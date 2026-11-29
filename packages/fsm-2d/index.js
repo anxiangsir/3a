@@ -16,6 +16,7 @@ export {
 export { LaneGrid2D } from "./grid/lane-grid-2d.js";
 export { CardDeckBar, CollectiblePool2D } from "./grid/card-deck-2d.js";
 export { applyLayeredDamage, Projectile2DSystem, FloatingFeedback2D } from "./grid/lane-combat-2d.js";
+export { VectorProjectile2DSystem } from "./platformer/vector-projectile-2d.js";
 // Vector sakuga VFX (ported from MIT Fable 5.2 works; attributions in THIRD_PARTY_NOTICES.md).
 export {
   SakugaFx2D,

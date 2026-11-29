@@ -1596,8 +1596,180 @@ class FloatingFeedback2D {
     this.banners.length = 0;
   }
 }
-// packages/fsm-2d/platformer/sakuga-fx-2d.js
+// packages/fsm-2d/platformer/vector-projectile-2d.js
 var TAU = Math.PI * 2;
+function wrapAngle(a) {
+  a %= TAU;
+  if (a > Math.PI)
+    a -= TAU;
+  else if (a < -Math.PI)
+    a += TAU;
+  return a;
+}
+
+class VectorProjectile2DSystem {
+  constructor({ limit = 1024 } = {}) {
+    this.items = [];
+    this.limit = Math.max(1, limit | 0);
+    this._nextId = 1;
+  }
+  spawn({
+    x = 0,
+    y = 0,
+    vx = 0,
+    vy = 0,
+    radius = 8,
+    life = 2,
+    gravity = 0,
+    drag = 0,
+    angle = null,
+    spin = 0,
+    faceVelocity = true,
+    pierce = false,
+    maxHits = pierce ? Infinity : 1,
+    hitCooldown = 0,
+    homing = 0,
+    target = null,
+    bounce = 0,
+    bounds = null,
+    data = null
+  } = {}) {
+    const p = {
+      id: this._nextId++,
+      x,
+      y,
+      vx,
+      vy,
+      radius,
+      life,
+      maxLife: life,
+      age: 0,
+      gravity,
+      drag,
+      angle: angle ?? Math.atan2(vy, vx),
+      spin,
+      faceVelocity,
+      pierce,
+      maxHits,
+      hitCooldown,
+      homing,
+      target,
+      bounce,
+      bounds,
+      data,
+      hits: 0,
+      alive: true,
+      _hitAt: new Map
+    };
+    this.items.push(p);
+    if (this.items.length > this.limit)
+      this.items.shift();
+    return p;
+  }
+  update(dt, targets = [], onHit = null) {
+    if (!(dt > 0))
+      return this.items.length;
+    for (let i = this.items.length - 1;i >= 0; i--) {
+      const p = this.items[i];
+      p.age += dt;
+      p.life -= dt;
+      if (p.life <= 0 || !p.alive) {
+        p.alive = false;
+        this.items.splice(i, 1);
+        continue;
+      }
+      if (p.homing > 0 && p.target) {
+        const tx = p.target.x, ty = p.target.y;
+        if (Number.isFinite(tx) && Number.isFinite(ty)) {
+          const speed = Math.hypot(p.vx, p.vy);
+          if (speed > 0.000001) {
+            const current = Math.atan2(p.vy, p.vx);
+            const desired = Math.atan2(ty - p.y, tx - p.x);
+            const diff = wrapAngle(desired - current);
+            const turn = Math.max(-p.homing * dt, Math.min(p.homing * dt, diff));
+            const next = current + turn;
+            p.vx = Math.cos(next) * speed;
+            p.vy = Math.sin(next) * speed;
+          }
+        }
+      }
+      p.vy += p.gravity * dt;
+      if (p.drag > 0) {
+        const k = Math.max(0, 1 - p.drag * dt);
+        p.vx *= k;
+        p.vy *= k;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.spin !== 0)
+        p.angle += p.spin * dt;
+      else if (p.faceVelocity)
+        p.angle = Math.atan2(p.vy, p.vx);
+      if (p.bounds && p.bounce > 0) {
+        const b = p.bounds;
+        if (b.left != null && p.x - p.radius < b.left) {
+          p.x = b.left + p.radius;
+          p.vx = Math.abs(p.vx);
+          p.bounce--;
+        } else if (b.right != null && p.x + p.radius > b.right) {
+          p.x = b.right - p.radius;
+          p.vx = -Math.abs(p.vx);
+          p.bounce--;
+        }
+        if (b.top != null && p.y - p.radius < b.top) {
+          p.y = b.top + p.radius;
+          p.vy = Math.abs(p.vy);
+          p.bounce--;
+        } else if (b.bottom != null && p.y + p.radius > b.bottom) {
+          p.y = b.bottom - p.radius;
+          p.vy = -Math.abs(p.vy);
+          p.bounce--;
+        }
+      }
+      if (targets?.length) {
+        let consumed = false;
+        for (let j = 0;j < targets.length; j++) {
+          const t = targets[j];
+          if (!t || t.dead)
+            continue;
+          const id = t.id ?? t;
+          const last = p._hitAt.get(id);
+          if (last != null && (!p.hitCooldown || p.age - last < p.hitCooldown))
+            continue;
+          const rr = p.radius + (t.radius ?? t.hitRadius ?? 0);
+          const dx = p.x - t.x, dy = p.y - t.y;
+          if (dx * dx + dy * dy > rr * rr)
+            continue;
+          p.hits++;
+          p._hitAt.set(id, p.age);
+          onHit?.(p, t);
+          if (!p.alive) {
+            consumed = true;
+            break;
+          }
+          if (!p.pierce || p.hits >= p.maxHits) {
+            p.alive = false;
+            consumed = true;
+            break;
+          }
+        }
+        if (consumed) {
+          this.items.splice(i, 1);
+          continue;
+        }
+      }
+    }
+    return this.items.length;
+  }
+  clear() {
+    this.items.length = 0;
+  }
+  get count() {
+    return this.items.length;
+  }
+}
+// packages/fsm-2d/platformer/sakuga-fx-2d.js
+var TAU2 = Math.PI * 2;
 var clamp01 = (v) => v < 0 ? 0 : v > 1 ? 1 : v;
 var easeOut = (t) => 1 - (1 - t) ** 3;
 var easeIn = (t) => t * t * t;
@@ -1758,7 +1930,7 @@ function traceBlob(ctx, fx) {
     const r = c[i * 3 + 2];
     if (r > 0.3) {
       ctx.moveTo(x + r, y);
-      ctx.arc(x, y, r, 0, TAU);
+      ctx.arc(x, y, r, 0, TAU2);
     }
   }
 }
@@ -1783,7 +1955,7 @@ function traceStar(ctx, fx) {
   const n = j.length;
   const R = fx.sR;
   for (let i = 0;i < n; i++) {
-    const a = fx.rot + fx.sTurn + i / n * TAU;
+    const a = fx.rot + fx.sTurn + i / n * TAU2;
     const rr = R * (i & 1 ? j[i] * fx.sInner : j[i]);
     const px = fx.x + Math.cos(a) * rr;
     const py = fx.y + Math.sin(a) * rr;
@@ -1881,10 +2053,10 @@ class SakugaFx2D {
         lobes[4] = 1;
         for (let i = 1;i < m; i++) {
           const o = i * 5;
-          lobes[o] = (i - 1) / n * TAU + this._rr(0, 0.6);
+          lobes[o] = (i - 1) / n * TAU2 + this._rr(0, 0.6);
           lobes[o + 1] = this._rr(0.25, 0.9) * size * spread;
           lobes[o + 2] = this._rr(0.55, 1) * size;
-          lobes[o + 3] = this._rr(0, TAU);
+          lobes[o + 3] = this._rr(0, TAU2);
           lobes[o + 4] = this._rr(0.6, 1.3);
         }
         Object.assign(fx, { code: SMOKE, life, vx, vy, size, n: m, lobes, circ: new Float64Array(m * 3) });
@@ -1895,10 +2067,10 @@ class SakugaFx2D {
         const j = new Float64Array(spikes * 2);
         for (let i = 0;i < j.length; i++)
           j[i] = i & 1 ? this._rr(0.34, 0.5) : this._rr(0.75, 1.15);
-        const rot = this._rr(0, TAU);
+        const rot = this._rr(0, TAU2);
         const pins = new Float64Array(8 * 3);
         for (let i = 0;i < 8; i++) {
-          pins[i * 3] = i / 8 * TAU + this._rr(0, 0.5);
+          pins[i * 3] = i / 8 * TAU2 + this._rr(0, 0.5);
           pins[i * 3 + 1] = this._rr(1.25, 1.75);
           pins[i * 3 + 2] = this._rr(0.03, 0.055);
         }
@@ -1984,7 +2156,7 @@ class SakugaFx2D {
           edge,
           font: fontStr,
           edgeW,
-          ph: this._rr(0, TAU),
+          ph: this._rr(0, TAU2),
           spring: { x: 0.2, v: 0, to: 1 },
           canvas: this._bakeWord(text, fontStr, size, edgeW, color, edge, !!dots)
         });
@@ -2209,7 +2381,7 @@ class SakugaFx2D {
               const px = p === 4 ? tw2 / 2 : p & 1 ? tw2 : 0;
               const py = p === 4 ? th2 / 2 : p & 2 ? th2 : 0;
               y.moveTo(px + dr, py);
-              y.arc(px, py, dr, 0, TAU);
+              y.arc(px, py, dr, 0, TAU2);
             }
             y.fill();
             fillStyle = x.createPattern(tc, "repeat") || color;
@@ -2335,7 +2507,7 @@ class SakugaFx2D {
         if (up <= 4)
           continue;
         ctx.beginPath();
-        ctx.ellipse(tips[i * 3], tips[i * 3 + 1] + up * 0.2, up * 0.2 + 1.4, up * 0.34, 0, 0, TAU);
+        ctx.ellipse(tips[i * 3], tips[i * 3 + 1] + up * 0.2, up * 0.2 + 1.4, up * 0.34, 0, 0, TAU2);
         ctx.fill();
       }
       ctx.restore();
@@ -2447,17 +2619,17 @@ class SakugaFx2D {
       ctx.globalAlpha = 0.1 * pw;
       ctx.fillStyle = fx.outer;
       ctx.beginPath();
-      ctx.arc(x, y, cr, 0, TAU);
+      ctx.arc(x, y, cr, 0, TAU2);
       ctx.fill();
       ctx.globalAlpha = 0.18 * pw;
       ctx.fillStyle = fx.mid;
       ctx.beginPath();
-      ctx.arc(x, y, cr * 0.62, 0, TAU);
+      ctx.arc(x, y, cr * 0.62, 0, TAU2);
       ctx.fill();
       ctx.globalAlpha = 0.4 * pw;
       ctx.fillStyle = fx.core;
       ctx.beginPath();
-      ctx.arc(x, y, cr * 0.3, 0, TAU);
+      ctx.arc(x, y, cr * 0.3, 0, TAU2);
       ctx.fill();
     }
     const N = fx.nTongues;
@@ -2496,7 +2668,7 @@ class SakugaFx2D {
       ctx.globalAlpha = a;
       ctx.fillStyle = lf < 0.4 ? fx.core : fx.mid;
       ctx.beginPath();
-      ctx.arc(x + dx * d + nx * side, y + dy * d + ny * side - lf * len * 0.15, Math.max(0.5, rr), 0, TAU);
+      ctx.arc(x + dx * d + nx * side, y + dy * d + ny * side - lf * len * 0.15, Math.max(0.5, rr), 0, TAU2);
       ctx.fill();
     }
   }
@@ -2561,6 +2733,7 @@ export {
   drawCelShape as drawCelShape2D,
   beat as beat2D,
   applyLayeredDamage,
+  VectorProjectile2DSystem,
   SynthAudioBus,
   SpriteVfxPool2D,
   SpriteAnim2D,
