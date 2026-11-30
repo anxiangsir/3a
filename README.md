@@ -20,9 +20,9 @@ A zero-bundler web runtime for 3D action combat, open-world traversal, 4-wheel o
       <a href="https://github.com/anxiangsir/wukong-tiger-engine">Source ↗</a>
     </td>
     <td align="center" width="50%">
-      <a href="https://www.anxiangsir.com/wukong-yanhu/"><img src="./docs/media/thumb-yanhu.jpg" alt="Black Myth: Wukong — Yin Tiger" width="100%" /></a><br />
-      <a href="https://www.anxiangsir.com/wukong-yanhu/"><b>Black Myth: Wukong — Yin Tiger</b></a><br />
-      <a href="https://github.com/anxiangsir/wukong-yanhu">Source ↗</a>
+      <a href="https://www.anxiangsir.com/wukong-yin-tiger/"><img src="./docs/media/thumb-yin-tiger.jpg" alt="Black Myth: Wukong — Yin Tiger" width="100%" /></a><br />
+      <a href="https://www.anxiangsir.com/wukong-yin-tiger/"><b>Black Myth: Wukong — Yin Tiger</b></a><br />
+      <a href="https://github.com/anxiangsir/wukong-yin-tiger">Source ↗</a>
     </td>
   </tr>
   <tr>

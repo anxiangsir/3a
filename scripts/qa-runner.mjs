@@ -1624,7 +1624,7 @@ export async function runAllExamplesQa({ exampleDir = join(PKG_ROOT, "example"),
     { dirs: ["lego-open-world", "lego-batman-gotham"], profile: "open-world", waitMs: 4500 },
     { dirs: ["wilderness-rally", "forza-horizon-5-baja"], profile: "auto", waitMs },
     { dirs: ["wukong-tiger-engine"], profile: "auto", waitMs },
-    { dirs: ["wukong-yanhu"], profile: "auto", waitMs },
+    { dirs: ["wukong-yin-tiger"], profile: "auto", waitMs },
     { dirs: ["silksong-beastfly-rebuild"], profile: "auto", waitMs },
     { dirs: ["pvz-izombie-endless"], profile: "auto", waitMs },
   ];

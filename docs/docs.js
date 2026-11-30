@@ -110,13 +110,13 @@ const coach = new CoachEngine({
 });`,
   },
   {
-    id: "yanhu",
-    pageId: "examples/yanhu",
-    img: "./docs/media/thumb-yanhu.jpg",
-    poster: "./docs/media/yanhu.jpg",
-    liveUrl: "https://www.anxiangsir.com/wukong-yanhu/",
-    embedUrl: "https://www.anxiangsir.com/wukong-yanhu/",
-    repoUrl: "https://github.com/anxiangsir/wukong-yanhu",
+    id: "yin-tiger",
+    pageId: "examples/yin-tiger",
+    img: "./docs/media/thumb-yin-tiger.jpg",
+    poster: "./docs/media/yin-tiger.jpg",
+    liveUrl: "https://www.anxiangsir.com/wukong-yin-tiger/",
+    embedUrl: "https://www.anxiangsir.com/wukong-yin-tiger/",
+    repoUrl: "https://github.com/anxiangsir/wukong-yin-tiger",
     repoPublic: true,
     pkgs: ["3a/core", "3a/3d", "3a/coach"],
     zh: {
@@ -143,16 +143,16 @@ const coach = new CoachEngine({
         ["3a Packages", "3a/core, 3a/3d, 3a/coach"],
       ],
     },
-    codeTitle: "wukong-yanhu — Montage + Locomotion + Coach",
+    codeTitle: "wukong-yin-tiger — Montage + Locomotion + Coach",
     code: `import { Animator, PlayerLocomotion, CollisionWorld } from "3a/3d";
 import { CoachEngine, CoachOverlay } from "3a/coach";
 
 const loco = new PlayerLocomotion(locoExtra, movementData, 0.3);
-const yanhu = new Animator(files.bossGlb, files.bossAnims, "yanhu");
+const yinTiger = new Animator(files.bossGlb, files.bossAnims, "yin-tiger");
 
 // Play montage section with 3-axis root motion scaling
-yanhu.play("AM_Hu_WindTeleportSlash", { fade: 0.12, rootMotion: true });
-const delta = yanhu.update(dt, scratchVec4); // zero Vector3.clone() per frame`,
+yinTiger.play("AM_Hu_WindTeleportSlash", { fade: 0.12, rootMotion: true });
+const delta = yinTiger.update(dt, scratchVec4); // zero Vector3.clone() per frame`,
   },
   {
     id: "gotham",
@@ -2460,7 +2460,7 @@ for (let k = 1; k <= iterations; k++) {
     examples: {
       group: { zh: "Examples", en: "Examples" },
       title: { zh: "6 款实战游戏", en: "All 6 Games" },
-      keywords: "examples 6 games tiger yanhu gotham fh5 wilderness rally silksong pvz showcase",
+      keywords: "examples 6 games tiger yin-tiger yinhu gotham fh5 wilderness rally silksong pvz showcase",
       render(lang) {
         const isZh = lang === "zh";
         return `
