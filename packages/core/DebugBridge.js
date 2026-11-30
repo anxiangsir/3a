@@ -8,7 +8,7 @@ const DEFAULT_QA_SEED = 20260417;
 const MAX_SEED = 0xffffffff;
 const MAX_STEP_SECONDS = 1;
 const MAX_STEP_FRAMES = 36000;
-const HOOK_NAMES = ["isReady", "state", "step", "render", "setKey", "clearInput", "reset", "startLoop", "stopLoop"];
+const HOOK_NAMES = ["isReady", "state", "step", "render", "setKey", "clearInput", "reset", "startLoop", "stopLoop", "stats", "sendAction", "runSelfTests"];
 
 const isSeed = (v) => Number.isInteger(v) && v >= 0 && v <= MAX_SEED;
 
@@ -96,6 +96,9 @@ export class DebugBridge {
    *   clearInput()              releases every held input and drops pending edges
    *   reset()                   restores the initial simulation state
    *   startLoop() / stopLoop()  realtime loop control; `startLoop` must do nothing while `bridge.paused`
+   *   stats()                   optional JSON-serializable runtime/kinematics stats snapshot
+   *   sendAction(action)        optional state-driven action dispatcher for scripted QA
+   *   runSelfTests()            optional project invariant self-tests returning pass/fail checks
    */
   attach(hooks) {
     if (hooks === null || typeof hooks !== "object") throw new TypeError("DebugBridge.attach expects an object of hooks");
@@ -120,8 +123,13 @@ export class DebugBridge {
         reset: (seed) => this.reset(seed),
         pause: () => this.pause(),
         resume: () => this.resume(),
+        hasHook: (name) => this.hasHook(name),
       });
     }
+    // Publish optional QA hooks only once attached so runners can feature-detect them cleanly.
+    if ("stats" in hooks) this.extend("stats", () => this.stats());
+    if ("sendAction" in hooks) this.extend("sendAction", (action) => this.sendAction(action));
+    if ("runSelfTests" in hooks) this.extend("runSelfTests", () => this.runSelfTests());
     return this;
   }
 
@@ -184,6 +192,30 @@ export class DebugBridge {
   resume() {
     this.paused = false;
     this.hooks?.startLoop?.();
+  }
+
+  /** Returns true when a runtime hook with `name` is attached. */
+  hasHook(name) {
+    return typeof this.hooks?.[name] === "function";
+  }
+
+  /** Returns runtime/kinematics stats from the attached `stats` hook. */
+  stats() {
+    return this._hook("stats")();
+  }
+
+  /** Dispatches a structured QA action object to the attached `sendAction` hook. */
+  sendAction(action) {
+    const sendAction = this._hook("sendAction");
+    if (action === null || typeof action !== "object" || Array.isArray(action)) {
+      throw new TypeError("[3a debug] sendAction(action): action must be a non-null plain object");
+    }
+    return sendAction(action);
+  }
+
+  /** Runs project-defined invariant checks via the attached `runSelfTests` hook. */
+  runSelfTests() {
+    return this._hook("runSelfTests")();
   }
 
   install() {

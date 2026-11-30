@@ -131,6 +131,27 @@ function testDebugBridge() {
     assert.deepEqual(dbg.step(), { frames: 5, custom: true });
     bridge.extend("ready", "game-defined");
     assert.equal(dbg.ready, "game-defined");
+    // Optional QA hooks (stats / sendAction / runSelfTests) stay absent on api until explicitly attached.
+    assert.equal(bridge.hasHook("runSelfTests"), false);
+    assert.equal(dbg.runSelfTests, undefined);
+    assert.equal(dbg.stats, undefined);
+    assert.equal(dbg.sendAction, undefined);
+    assert.throws(() => bridge.runSelfTests(), /no "runSelfTests" hook/);
+    const received = [];
+    bridge.attach({
+      stats: () => ({ frames: sim.frames, kinematics: { frames: sim.frames } }),
+      sendAction: (act) => { received.push(act); return { handled: act.type }; },
+      runSelfTests: () => ({ frameCount: { ok: sim.frames > 0, detail: `frames=${sim.frames}` } }),
+    });
+    assert.equal(bridge.hasHook("runSelfTests"), true);
+    assert.equal(dbg.hasHook("stats"), true);
+    assert.equal(dbg.hasHook("sendAction"), true);
+    assert.deepEqual(dbg.stats(), { frames: 5, kinematics: { frames: 5 } });
+    assert.deepEqual(dbg.sendAction({ type: "phase2" }), { handled: "phase2" });
+    assert.deepEqual(received, [{ type: "phase2" }]);
+    assert.throws(() => dbg.sendAction(null), TypeError);
+    assert.throws(() => dbg.sendAction(["bad"]), TypeError);
+    assert.deepEqual(dbg.runSelfTests(), { frameCount: { ok: true, detail: "frames=5" } });
   } finally {
     bridge.uninstall();
   }

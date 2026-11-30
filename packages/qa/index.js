@@ -36,3 +36,10 @@ export {
   computeHdrFlip,
   buildFlipMagmaHeatmapRgba,
 } from "./FlipMetric.js";
+export {
+  KinematicsTelemetry,
+  normalizeSelfTestAssertions,
+  auditKinematicsTelemetry,
+  audit3dKinematicsSource,
+  evaluateMobileViewportAudit,
+} from "./PlaytestAudits.js";

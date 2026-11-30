@@ -244,6 +244,12 @@ export interface DebugRuntimeHooks {
   /** Realtime loop control; `startLoop` must do nothing while `bridge.paused`. */
   startLoop?(): void;
   stopLoop?(): void;
+  /** Optional JSON-serializable runtime/kinematics stats snapshot. */
+  stats?(): Record<string, unknown>;
+  /** Optional structured action dispatcher for scripted QA and visual diagnostics. */
+  sendAction?(action: Record<string, unknown>): unknown;
+  /** Optional project invariant checks executed automatically by `3a qa`. */
+  runSelfTests?(): unknown;
 }
 
 /** `window.__3A_DEBUG__` once a runtime is attached; games add their own members through `extend`. */
@@ -264,6 +270,10 @@ export interface DebugRuntimeApi {
   reset(seed?: number): DebugState;
   pause(): void;
   resume(): void;
+  hasHook(name: keyof DebugRuntimeHooks): boolean;
+  stats?(): Record<string, unknown>;
+  sendAction?(action: Record<string, unknown>): unknown;
+  runSelfTests?(): unknown;
   extend(nameOrMembers: string | object, value?: unknown): DebugBridge;
   [member: string]: unknown;
 }
@@ -281,12 +291,16 @@ export class DebugBridge {
   record(entry: Record<string, any>): void;
   extend(nameOrMembers: string | object, value?: unknown): this;
   attach(hooks: DebugRuntimeHooks): this;
+  hasHook(name: keyof DebugRuntimeHooks): boolean;
   state(): DebugState;
   step(dt?: number, frames?: number): DebugState;
   setKey(code: string, isDown: boolean): void;
   reset(seed?: number): DebugState;
   pause(): void;
   resume(): void;
+  stats(): Record<string, unknown>;
+  sendAction(action: Record<string, unknown>): unknown;
+  runSelfTests(): unknown;
   install(): this;
   uninstall(): this;
 }

@@ -12439,7 +12439,7 @@ var DEFAULT_QA_SEED = 20260417;
 var MAX_SEED = 4294967295;
 var MAX_STEP_SECONDS = 1;
 var MAX_STEP_FRAMES = 36000;
-var HOOK_NAMES = ["isReady", "state", "step", "render", "setKey", "clearInput", "reset", "startLoop", "stopLoop"];
+var HOOK_NAMES = ["isReady", "state", "step", "render", "setKey", "clearInput", "reset", "startLoop", "stopLoop", "stats", "sendAction", "runSelfTests"];
 var isSeed = (v) => Number.isInteger(v) && v >= 0 && v <= MAX_SEED;
 function assertSeed(seed) {
   if (!isSeed(seed))
@@ -12537,9 +12537,16 @@ class DebugBridge {
         setKey: (code2, isDown) => this.setKey(code2, isDown),
         reset: (seed) => this.reset(seed),
         pause: () => this.pause(),
-        resume: () => this.resume()
+        resume: () => this.resume(),
+        hasHook: (name) => this.hasHook(name)
       });
     }
+    if ("stats" in hooks)
+      this.extend("stats", () => this.stats());
+    if ("sendAction" in hooks)
+      this.extend("sendAction", (action) => this.sendAction(action));
+    if ("runSelfTests" in hooks)
+      this.extend("runSelfTests", () => this.runSelfTests());
     return this;
   }
   get ready() {
@@ -12592,6 +12599,22 @@ class DebugBridge {
   resume() {
     this.paused = false;
     this.hooks?.startLoop?.();
+  }
+  hasHook(name) {
+    return typeof this.hooks?.[name] === "function";
+  }
+  stats() {
+    return this._hook("stats")();
+  }
+  sendAction(action) {
+    const sendAction = this._hook("sendAction");
+    if (action === null || typeof action !== "object" || Array.isArray(action)) {
+      throw new TypeError("[3a debug] sendAction(action): action must be a non-null plain object");
+    }
+    return sendAction(action);
+  }
+  runSelfTests() {
+    return this._hook("runSelfTests")();
   }
   install() {
     if (typeof window === "undefined")

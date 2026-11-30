@@ -3,7 +3,7 @@
 // Usage:
 //   3a serve [dir] [--port 27100] [--host 0.0.0.0] [--engine <3aRoot>]
 //   3a build-pages [dir] [--out _site] [--engine <3aRoot>]
-//   3a qa [dir|url] [--profile auto|open-world|smoke] [--entry /] [--wait 3500] [--snapshot <file>] [--update] [--all-examples] [--json]
+//   3a qa [dir|url] [--profile auto|open-world|vfx|mobile|smoke] [--entry /] [--wait 3500] [--snapshot <file>] [--update] [--script <json>] [--burst <n>] [--burst-ms <ms>] [--burst-frames <n>] [--contact-sheet <png>] [--artifacts <dir>] [--mobile] [--static-kinematics] [--qa-mode] [--seed <uint32>] [--all-examples] [--json]
 //   3a optimize [filesOrDirs...] [--force] [--rebuild] [--arena-texture-budget 15] [--no-gltfpack]
 import { startDevServer, buildStaticPages } from "../scripts/cli-tools.mjs";
 import { runGameQa, runAllExamplesQa } from "../scripts/qa-runner.mjs";
@@ -43,10 +43,12 @@ Commands:
   3a build-pages [dir] [--out _site] [--engine <3aRoot>] [--no-three] [--no-bvh]
       Build a self-contained static GitHub Pages bundle with .nojekyll and vendored 3a/Three builds.
 
-  3a qa [dir|url] [--profile auto|open-world|vfx|smoke] [--entry <path>] [--wait 3500] [--snapshot <png>] [--update] [--all-examples] [--json]
-      Run real-browser QA (0 JS/HTTP errors, canvas render health, templatized physics health checks,
-      or --profile vfx 8-metric VFX physics realism & engine TA performance audit).
-
+  3a qa [dir|url] [--profile auto|open-world|vfx|mobile|smoke] [--entry <path>] [--wait 3500] [--snapshot <png>] [--update]
+        [--script <actions.json>] [--burst <count>] [--burst-ms 100] [--burst-frames <n>] [--contact-sheet <png>]
+        [--artifacts <dir>] [--mobile] [--static-kinematics] [--qa-mode] [--seed <uint32>] [--all-examples] [--json]
+      Run real-browser QA (0 JS/HTTP errors, canvas render health, project runSelfTests(), kinematics telemetry,
+      scripted/deterministic burst contact sheet, 390x844 mobile horizontal overflow check, static 3D kinematics audit,
+      templatized physics health checks, or --profile vfx 8-metric VFX audit).
   3a optimize [filesOrDirs...] [--force] [--rebuild] [--arena-texture-budget 15] [--no-gltfpack]
       Run offline 3D/2D asset compression: screen-texel-density WebP resizing + gltfpack meshopt/quantization
       on .glb, lossless WKC1 meshopt encoding on collision.bin, and precision minification on *.anims.json.
@@ -93,11 +95,30 @@ function printGameReport(rep) {
       detail = ` (base=${c.baselineMeanMs}ms -> active=${c.activeMeanMs}ms, delta=${sign}${c.deltaMeanMs}ms, drawCalls=+${c.drawCallsDelta}, tris=+${c.trianglesDelta})`;
     } else if (c.name === "vfx-timing-and-silhouette") {
       detail = ` (decay/attack=${c.decayToAttackRatio}x, peak/mean=${c.peakToMeanRatio}x, edgeClip=${((c.edgeClippingRatio ?? 0) * 100).toFixed(1)}%, halo=${((c.dirtyBlackHaloRatio ?? 0) * 100).toFixed(1)}%)`;
+    } else if (c.name === "mobile-horizontal-overflow") {
+      detail = ` (${c.width}x${c.height}, scrollWidth=${c.scrollWidth}px, overflow=${(c.overflowElements || []).length})`;
+    } else if (c.name === "kinematics-static-audit") {
+      detail = ` (scanned=${c.scannedFiles}, warnings=${c.warningCount})`;
+    } else if (c.name.startsWith("kinematics:")) {
+      const act = typeof c.actual === "object" && c.actual !== null ? JSON.stringify(c.actual) : c.actual;
+      detail = ` (actual=${act}, expected=${c.expected})`;
+    } else if (c.name.startsWith("self-test:")) {
+      if (c.actual !== undefined && c.actual !== true) detail = ` (${c.actual})`;
+    } else if (c.name === "scripted-actions") {
+      detail = ` (executed=${c.executed}, shots=${c.shotsCaptured})`;
     }
     console.log(`${icon} ${c.name}${detail}`);
     for (const issue of c.issues || []) {
       console.log(`      - ${issue}`);
     }
+  }
+  if (rep.contactSheet) {
+    const out = rep.contactSheet.path || "(in-memory)";
+    console.log(`  [contact-sheet] ${out} (${rep.contactSheet.width}x${rep.contactSheet.height}, ${rep.contactSheet.legend})`);
+  }
+  if (rep.warnings?.length) {
+    console.log(`  [warnings] ${rep.warnings.length}:`);
+    for (const w of rep.warnings) console.log(`      ! ${w}`);
   }
 }
 
@@ -138,6 +159,18 @@ if (cmd === "serve") {
     }
     process.exit(res.ok ? 0 : 1);
   } else {
+    let actions = null;
+    if (flags.script) {
+      const { readFile } = await import("node:fs/promises");
+      actions = JSON.parse(await readFile(String(flags.script), "utf8"));
+    }
+    const burst = flags.burst || flags["burst-frames"]
+      ? {
+          count: flags.burst ? Number(flags.burst) : 4,
+          intervalMs: flags["burst-ms"] ? Number(flags["burst-ms"]) : 100,
+          stepFrames: flags["burst-frames"] ? Number(flags["burst-frames"]) : null,
+        }
+      : null;
     const rep = await runGameQa({
       target: targetDir,
       profile: flags.profile ? String(flags.profile) : "auto",
@@ -146,6 +179,14 @@ if (cmd === "serve") {
       snapshotPath: flags.snapshot ? String(flags.snapshot) : null,
       updateSnapshot: !!flags.update,
       engineRoot: flags.engine ? String(flags.engine) : undefined,
+      qaMode: !!flags["qa-mode"],
+      seed: flags.seed !== undefined ? Number(flags.seed) : null,
+      actions,
+      burst,
+      contactSheetPath: flags["contact-sheet"] ? String(flags["contact-sheet"]) : null,
+      artifactsDir: flags.artifacts ? String(flags.artifacts) : null,
+      checkMobile: !!flags.mobile,
+      checkStaticKinematics: flags["static-kinematics"] ? true : "warn",
     });
     if (flags.json) {
       console.log(JSON.stringify(rep, null, 2));

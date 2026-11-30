@@ -12446,7 +12446,7 @@ var DEFAULT_QA_SEED = 20260417;
 var MAX_SEED = 4294967295;
 var MAX_STEP_SECONDS = 1;
 var MAX_STEP_FRAMES = 36000;
-var HOOK_NAMES = ["isReady", "state", "step", "render", "setKey", "clearInput", "reset", "startLoop", "stopLoop"];
+var HOOK_NAMES = ["isReady", "state", "step", "render", "setKey", "clearInput", "reset", "startLoop", "stopLoop", "stats", "sendAction", "runSelfTests"];
 var isSeed = (v) => Number.isInteger(v) && v >= 0 && v <= MAX_SEED;
 function assertSeed(seed) {
   if (!isSeed(seed))
@@ -12544,9 +12544,16 @@ class DebugBridge {
         setKey: (code2, isDown) => this.setKey(code2, isDown),
         reset: (seed) => this.reset(seed),
         pause: () => this.pause(),
-        resume: () => this.resume()
+        resume: () => this.resume(),
+        hasHook: (name) => this.hasHook(name)
       });
     }
+    if ("stats" in hooks)
+      this.extend("stats", () => this.stats());
+    if ("sendAction" in hooks)
+      this.extend("sendAction", (action) => this.sendAction(action));
+    if ("runSelfTests" in hooks)
+      this.extend("runSelfTests", () => this.runSelfTests());
     return this;
   }
   get ready() {
@@ -12599,6 +12606,22 @@ class DebugBridge {
   resume() {
     this.paused = false;
     this.hooks?.startLoop?.();
+  }
+  hasHook(name) {
+    return typeof this.hooks?.[name] === "function";
+  }
+  stats() {
+    return this._hook("stats")();
+  }
+  sendAction(action) {
+    const sendAction = this._hook("sendAction");
+    if (action === null || typeof action !== "object" || Array.isArray(action)) {
+      throw new TypeError("[3a debug] sendAction(action): action must be a non-null plain object");
+    }
+    return sendAction(action);
+  }
+  runSelfTests() {
+    return this._hook("runSelfTests")();
   }
   install() {
     if (typeof window === "undefined")
@@ -21679,6 +21702,435 @@ function buildFlipMagmaHeatmapRgba(errorMap, width, height) {
   }
   return out;
 }
+// packages/qa/PlaytestAudits.js
+function r2(n) {
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : n;
+}
+function r33(n) {
+  return Number.isFinite(n) ? Math.round(n * 1000) / 1000 : n;
+}
+function shortestAngleDelta(current, target) {
+  return Math.atan2(Math.sin(target - current), Math.cos(target - current));
+}
+
+class KinematicsTelemetry {
+  constructor({
+    bones = null,
+    walkHigh = 0.15,
+    walkLow = 0.01,
+    minDt = 1 / 120,
+    warmupFrames = 2
+  } = {}) {
+    this.walkHigh = walkHigh;
+    this.walkLow = walkLow;
+    this.minDt = minDt;
+    this.warmupFrames = warmupFrames;
+    this._bones = [];
+    this._prevQuats = new Float64Array(0);
+    this._hasPrevQuats = false;
+    this._hasPrevYaw = false;
+    this._prevYaw = 0;
+    this._prevWalkA = 0;
+    this._prevWalkB = 0;
+    this._walkSamples = 0;
+    this.frames = 0;
+    this.maxBoneStepRad = 0;
+    this.maxBoneRadPerSec = 0;
+    this.maxYawStepRad = 0;
+    this.maxYawRadPerSec = 0;
+    this.walkZeroFlips = 0;
+    this.overExtendedIkCount = 0;
+    if (bones)
+      this.setBones(bones);
+  }
+  setBones(bones) {
+    const list = [];
+    if (bones && typeof bones[Symbol.iterator] === "function") {
+      for (const b of bones) {
+        if (b && b.quaternion)
+          list.push(b);
+      }
+    }
+    this._bones = list;
+    const needed = list.length * 4;
+    if (this._prevQuats.length !== needed) {
+      this._prevQuats = new Float64Array(needed);
+    }
+    this._hasPrevQuats = false;
+    return this;
+  }
+  reset() {
+    this.frames = 0;
+    this.maxBoneStepRad = 0;
+    this.maxBoneRadPerSec = 0;
+    this.maxYawStepRad = 0;
+    this.maxYawRadPerSec = 0;
+    this.walkZeroFlips = 0;
+    this.overExtendedIkCount = 0;
+    this._hasPrevQuats = false;
+    this._hasPrevYaw = false;
+    this._prevYaw = 0;
+    this._prevWalkA = 0;
+    this._prevWalkB = 0;
+    this._walkSamples = 0;
+    return this;
+  }
+  recordIkReach(rawDist, maxReach) {
+    if (Number.isFinite(rawDist) && Number.isFinite(maxReach) && rawDist > maxReach) {
+      this.overExtendedIkCount++;
+      return true;
+    }
+    return false;
+  }
+  sample({ dt = 1 / 60, yaw = null, walk01 = null, bones = null, ikOverExtended = false } = {}) {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
+    const rateDt = Math.max(safeDt, this.minDt);
+    const warmed = this.frames >= this.warmupFrames;
+    if (bones && bones !== this._bones) {
+      this.setBones(bones);
+    }
+    if (typeof yaw === "number" && Number.isFinite(yaw)) {
+      if (this._hasPrevYaw && warmed) {
+        const yawStep = Math.abs(shortestAngleDelta(this._prevYaw, yaw));
+        if (yawStep > this.maxYawStepRad)
+          this.maxYawStepRad = yawStep;
+        if (safeDt > 0.0001) {
+          const yawRate = yawStep / rateDt;
+          if (yawRate > this.maxYawRadPerSec)
+            this.maxYawRadPerSec = yawRate;
+        }
+      }
+      this._prevYaw = yaw;
+      this._hasPrevYaw = true;
+    }
+    if (typeof walk01 === "number" && Number.isFinite(walk01)) {
+      if (this._walkSamples >= 2 && warmed) {
+        if (this._prevWalkA > this.walkHigh && this._prevWalkB < this.walkLow && walk01 > this.walkHigh) {
+          this.walkZeroFlips++;
+        }
+      }
+      this._prevWalkA = this._prevWalkB;
+      this._prevWalkB = walk01;
+      this._walkSamples++;
+    }
+    let frameMaxBoneStep = 0;
+    const list = this._bones;
+    const prev = this._prevQuats;
+    const count = list.length;
+    if (count > 0) {
+      for (let i2 = 0;i2 < count; i2++) {
+        const q = list[i2].quaternion;
+        let qx = q.x;
+        let qy = q.y;
+        let qz = q.z;
+        let qw = q.w;
+        const lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+        if (lenSq > 0.000000000001 && Math.abs(lenSq - 1) > 0.000001) {
+          const inv = 1 / Math.sqrt(lenSq);
+          qx *= inv;
+          qy *= inv;
+          qz *= inv;
+          qw *= inv;
+        }
+        const off = i2 * 4;
+        if (this._hasPrevQuats) {
+          let dot = prev[off] * qx + prev[off + 1] * qy + prev[off + 2] * qz + prev[off + 3] * qw;
+          if (dot < 0)
+            dot = -dot;
+          if (dot > 1)
+            dot = 1;
+          const angle = 2 * Math.acos(dot);
+          if (angle > frameMaxBoneStep)
+            frameMaxBoneStep = angle;
+        }
+        prev[off] = qx;
+        prev[off + 1] = qy;
+        prev[off + 2] = qz;
+        prev[off + 3] = qw;
+      }
+      if (this._hasPrevQuats && warmed) {
+        if (frameMaxBoneStep > this.maxBoneStepRad)
+          this.maxBoneStepRad = frameMaxBoneStep;
+        if (safeDt > 0.0001) {
+          const boneRate = frameMaxBoneStep / rateDt;
+          if (boneRate > this.maxBoneRadPerSec)
+            this.maxBoneRadPerSec = boneRate;
+        }
+      }
+      this._hasPrevQuats = true;
+    }
+    if (ikOverExtended)
+      this.overExtendedIkCount++;
+    this.frames++;
+    return frameMaxBoneStep;
+  }
+  snapshot() {
+    return {
+      frames: this.frames,
+      boneCount: this._bones.length,
+      walkZeroFlips: this.walkZeroFlips,
+      maxBoneStepRad: r33(this.maxBoneStepRad),
+      maxBoneRadPerSec: r2(this.maxBoneRadPerSec),
+      maxYawStepRad: r33(this.maxYawStepRad),
+      maxYawRadPerSec: r2(this.maxYawRadPerSec),
+      overExtendedIkCount: this.overExtendedIkCount
+    };
+  }
+}
+function normalizeSelfTestAssertions(raw, { maxChecks = 50 } = {}) {
+  if (!raw || typeof raw !== "object")
+    return [];
+  if (typeof raw.__error === "string") {
+    return [{
+      name: "self-test",
+      ok: false,
+      expected: "runSelfTests() succeeds",
+      actual: raw.__error,
+      issues: [raw.__error]
+    }];
+  }
+  const rows = [];
+  const pushItem = (name, entry) => {
+    const cleanName = String(name || "check").replace(/\s+/g, "-").slice(0, 80);
+    if (typeof entry === "boolean") {
+      rows.push({
+        name: `self-test:${cleanName}`,
+        ok: entry,
+        expected: "self-test passes",
+        actual: entry,
+        issues: entry ? [] : ["Self-test returned false"]
+      });
+    } else if (entry && typeof entry === "object") {
+      const ok2 = typeof entry.ok === "boolean" ? entry.ok : typeof entry.pass === "boolean" ? entry.pass : typeof entry.passed === "boolean" ? entry.passed : false;
+      const detail = entry.detail ?? entry.reason ?? entry.message;
+      const issues = ok2 ? [] : Array.isArray(entry.issues) && entry.issues.length > 0 ? entry.issues.map((v) => String(v)) : [typeof detail === "string" && detail ? detail : "Self-test failed"];
+      rows.push({
+        name: `self-test:${cleanName}`,
+        ok: ok2,
+        expected: typeof entry.expected === "string" ? entry.expected : "self-test passes",
+        actual: detail ?? entry.actual ?? ok2,
+        issues
+      });
+    }
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach((entry, idx) => pushItem(entry?.name ?? String(idx), entry));
+  } else if (Array.isArray(raw.checks)) {
+    raw.checks.forEach((entry, idx) => pushItem(entry?.name ?? String(idx), entry));
+  } else {
+    for (const [key, value] of Object.entries(raw)) {
+      if (key === "ok" || key === "pass" || key === "passed")
+        continue;
+      pushItem(key, value);
+    }
+  }
+  return rows.slice(0, Math.max(1, maxChecks));
+}
+function auditKinematicsTelemetry(raw, {
+  minFrames = 5,
+  minIkFrames = 10,
+  maxWalkZeroFlips = 1,
+  maxBoneRadPerSec = 22,
+  maxBoneStepRad = 0.65,
+  maxYawRadPerSec = 18,
+  maxYawStepRad = 0.45,
+  maxOverExtendedIkRatio = 0.35,
+  maxRigs = 8
+} = {}) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return [];
+  const isSingle = typeof raw.frames === "number" || typeof raw.maxBoneRadPerSec === "number" || typeof raw.maxBoneStepRad === "number" || typeof raw.maxYawRadPerSec === "number" || typeof raw.walkZeroFlips === "number";
+  const entries = isSingle ? [["", raw]] : Object.entries(raw).filter(([, value]) => value && typeof value === "object" && !Array.isArray(value));
+  const results = [];
+  for (const [label, m] of entries.slice(0, Math.max(1, maxRigs))) {
+    const frames = typeof m.frames === "number" ? m.frames : minFrames;
+    if (frames < minFrames)
+      continue;
+    const prefix = label ? `kinematics:${label}:` : "kinematics:";
+    if (typeof m.walkZeroFlips === "number" && Number.isFinite(m.walkZeroFlips)) {
+      const ok2 = m.walkZeroFlips <= maxWalkZeroFlips;
+      results.push({
+        name: `${prefix}no-walk-flicker`,
+        ok: ok2,
+        expected: `walkZeroFlips <= ${maxWalkZeroFlips}`,
+        actual: m.walkZeroFlips,
+        issues: ok2 ? [] : [`Detected ${m.walkZeroFlips} adjacent-frame walk-blend drop-to-zero oscillations (30 Hz gait flicker)`]
+      });
+    }
+    if (typeof m.maxBoneRadPerSec === "number" && Number.isFinite(m.maxBoneRadPerSec)) {
+      const ok2 = m.maxBoneRadPerSec <= maxBoneRadPerSec;
+      const val = r2(m.maxBoneRadPerSec);
+      results.push({
+        name: `${prefix}smooth-bone-motion`,
+        ok: ok2,
+        expected: `maxBoneRadPerSec <= ${maxBoneRadPerSec} rad/s`,
+        actual: val,
+        issues: ok2 ? [] : [`Peak bone angular rate ${val} rad/s exceeds ${maxBoneRadPerSec} rad/s`]
+      });
+    } else if (typeof m.maxBoneStepRad === "number" && Number.isFinite(m.maxBoneStepRad)) {
+      const ok2 = m.maxBoneStepRad <= maxBoneStepRad;
+      const val = r33(m.maxBoneStepRad);
+      results.push({
+        name: `${prefix}smooth-bone-motion`,
+        ok: ok2,
+        expected: `maxBoneStepRad <= ${maxBoneStepRad} rad/frame`,
+        actual: val,
+        issues: ok2 ? [] : [`Peak single-frame bone step ${val} rad exceeds ${maxBoneStepRad} rad`]
+      });
+    }
+    if (typeof m.maxYawRadPerSec === "number" && Number.isFinite(m.maxYawRadPerSec)) {
+      const ok2 = m.maxYawRadPerSec <= maxYawRadPerSec;
+      const val = r2(m.maxYawRadPerSec);
+      results.push({
+        name: `${prefix}smooth-yaw`,
+        ok: ok2,
+        expected: `maxYawRadPerSec <= ${maxYawRadPerSec} rad/s`,
+        actual: val,
+        issues: ok2 ? [] : [`Peak yaw angular rate ${val} rad/s exceeds ${maxYawRadPerSec} rad/s`]
+      });
+    } else if (typeof m.maxYawStepRad === "number" && Number.isFinite(m.maxYawStepRad)) {
+      const ok2 = m.maxYawStepRad <= maxYawStepRad;
+      const val = r33(m.maxYawStepRad);
+      results.push({
+        name: `${prefix}smooth-yaw`,
+        ok: ok2,
+        expected: `maxYawStepRad <= ${maxYawStepRad} rad/frame`,
+        actual: val,
+        issues: ok2 ? [] : [`Peak single-frame yaw step ${val} rad exceeds ${maxYawStepRad} rad`]
+      });
+    }
+    if (frames >= minIkFrames && typeof m.overExtendedIkCount === "number" && Number.isFinite(m.overExtendedIkCount)) {
+      const ratio = m.overExtendedIkCount / frames;
+      const ok2 = ratio <= maxOverExtendedIkRatio;
+      results.push({
+        name: `${prefix}ik-reach`,
+        ok: ok2,
+        expected: `overExtendedIkCount / frames <= ${maxOverExtendedIkRatio}`,
+        actual: { overExtendedIkCount: m.overExtendedIkCount, frames, ratio: r2(ratio) },
+        issues: ok2 ? [] : [`IK targets exceeded limb reach ${m.overExtendedIkCount}/${frames} frames (${Math.round(ratio * 100)}% > ${Math.round(maxOverExtendedIkRatio * 100)}%)`]
+      });
+    }
+  }
+  return results;
+}
+function stripJsComments(source) {
+  let out = "";
+  const n = source.length;
+  let i2 = 0;
+  while (i2 < n) {
+    const ch = source[i2];
+    const next = i2 + 1 < n ? source[i2 + 1] : "";
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i2++;
+      while (i2 < n) {
+        const c = source[i2];
+        out += c;
+        i2++;
+        if (c === "\\" && i2 < n) {
+          out += source[i2];
+          i2++;
+          continue;
+        }
+        if (c === quote)
+          break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i2 += 2;
+      while (i2 < n && source[i2] !== `
+`)
+        i2++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i2 += 2;
+      while (i2 < n && !(source[i2] === "*" && source[i2 + 1] === "/")) {
+        if (source[i2] === `
+`)
+          out += `
+`;
+        i2++;
+      }
+      i2 += 2;
+      continue;
+    }
+    out += ch;
+    i2++;
+  }
+  return out;
+}
+var SKIP_STATIC_PATH_RE = /(?:^|\/)(?:vendor|node_modules|build|_site|\.git)\//i;
+function audit3dKinematicsSource(sources, { hasFixedLogicTick = false } = {}) {
+  const entries = sources instanceof Map ? [...sources.entries()] : Array.isArray(sources) ? sources : sources && typeof sources === "object" ? Object.entries(sources) : [];
+  const warnings = [];
+  let scannedFiles = 0;
+  for (const [relative, raw] of entries) {
+    if (typeof raw !== "string")
+      continue;
+    const normPath = String(relative).replaceAll("\\", "/");
+    if (normPath === "logic.js" || SKIP_STATIC_PATH_RE.test(normPath))
+      continue;
+    scannedFiles++;
+    const code2 = stripJsComments(raw);
+    const usesManagedRig = /\b(?:HumanoidRigController|createHumanoidRig|Animator|AclClipPlayer|DualClipBlender|LegIKRig)\b/.test(code2);
+    if (!usesManagedRig) {
+      const touchesBones = /\bisBone\b|mixamorig|\bsk\s*\[|\bbones\s*\[/.test(code2);
+      const copiesRestQuat = /\.quaternion\.copy\s*\(/.test(code2);
+      const hasSmoothing = /\.slerp\s*\(|\bslerpQuaternions\s*\(|\bAnimationMixer\b|\bapplySkeletonClip\b/.test(code2);
+      if (touchesBones && copiesRestQuat && !hasSmoothing) {
+        warnings.push(`[bone-snap] ${normPath}: bone quaternions reset via .quaternion.copy() without Quaternion.slerp, AnimationMixer, or 3a Animator/AclClipPlayer — state switches will snap in 1 frame.`);
+      }
+      const usesFrameDeltaGait = hasFixedLogicTick && /Math\.hypot\s*\([^)]*-[^)]*,[^)]*-[^)]*\)/.test(code2) && /\b(?:walking|moving|isWalking|isMoving)\s*=\s*[a-zA-Z_$][\w$]*\s*>/.test(code2) && !/Math\.exp\s*\(|\bdamp\s*\(|\bSmoothDamp\b|smoothWalk|walkBlend/.test(code2);
+      if (usesFrameDeltaGait) {
+        warnings.push(`[gait-flicker] ${normPath}: walking/gait boolean derived from raw render-frame Math.hypot displacement under fixed-tick simulation without exponential smoothing — causes 30 Hz leg flicker on 60/120 Hz displays.`);
+      }
+      const diyHumanoidSkinning = /(?:GLTFLoader|loadModel)/.test(code2) && /setAttribute\s*\(\s*['"]skin(?:Index|Weight)['"]/.test(code2) && /mixamorig|RightArm|LeftArm|RightUpLeg|LeftUpLeg|Spine/.test(code2);
+      if (diyHumanoidSkinning) {
+        warnings.push(`[diy-skinning] ${normPath}: manual runtime skinIndex/skinWeight synthesis detected on humanoid geometry; use a rigged GLB instead.`);
+      }
+    }
+  }
+  return {
+    name: "kinematics-static-audit",
+    ok: warnings.length === 0,
+    scannedFiles,
+    warningCount: warnings.length,
+    warnings,
+    issues: warnings
+  };
+}
+function evaluateMobileViewportAudit(metrics, {
+  expectedWidth = 390,
+  expectedHeight = 844,
+  maxScrollOverflowPx = 1
+} = {}) {
+  const width = Number(metrics?.width ?? 0);
+  const height = Number(metrics?.height ?? 0);
+  const scrollWidth = Number(metrics?.scrollWidth ?? 0);
+  const overflowElements = Array.isArray(metrics?.overflowElements) ? metrics.overflowElements : [];
+  const issues = [];
+  if (width !== expectedWidth || height !== expectedHeight) {
+    issues.push(`Expected mobile viewport ${expectedWidth}x${expectedHeight}, got ${width}x${height}`);
+  }
+  if (scrollWidth > expectedWidth + maxScrollOverflowPx) {
+    issues.push(`Document scrollWidth ${scrollWidth}px exceeds ${expectedWidth + maxScrollOverflowPx}px at ${expectedWidth}x${expectedHeight}`);
+  }
+  if (overflowElements.length > 0) {
+    issues.push(`Visible elements overflow viewport horizontally: ${overflowElements.join(", ")}`);
+  }
+  return {
+    name: "mobile-horizontal-overflow",
+    ok: issues.length === 0,
+    width,
+    height,
+    scrollWidth,
+    overflowElements,
+    issues
+  };
+}
 // packages/action-3d/math.js
 var TAU2 = Math.PI * 2;
 var DEG = Math.PI / 180;
@@ -25265,10 +25717,10 @@ class BehaviorTree {
       if (this.checkAborts())
         this.abortTask();
       else {
-        const r2 = this.task.update(dt);
-        if (r2 === "running")
+        const r5 = this.task.update(dt);
+        if (r5 === "running")
           return;
-        this.finishTask(r2);
+        this.finishTask(r5);
         return;
       }
     }
@@ -36742,9 +37194,9 @@ function firstCubicCrossing(c0, c1, c2, c3) {
     const disc = B * B - 4 * A * C;
     if (disc >= 0) {
       const s = Math.sqrt(disc);
-      const r1 = (-B - s) / (2 * A), r2 = (-B + s) / (2 * A);
-      _breaks[0] = r1 < r2 ? r1 : r2;
-      _breaks[1] = r1 < r2 ? r2 : r1;
+      const r1 = (-B - s) / (2 * A), r22 = (-B + s) / (2 * A);
+      _breaks[0] = r1 < r22 ? r1 : r22;
+      _breaks[1] = r1 < r22 ? r22 : r1;
     }
   } else if (Math.abs(B) > 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001)
     _breaks[0] = -C / B;
@@ -38540,8 +38992,8 @@ class ShallowWater {
         const k = j * this.cols + i2;
         if (this.depths[k] < dry)
           continue;
-        const r2 = ((i2 - cx) * this.dx) ** 2 + ((j - cz) * this.dz) ** 2;
-        const q = r2 * r2Inv;
+        const r22 = ((i2 - cx) * this.dx) ** 2 + ((j - cz) * this.dz) ** 2;
+        const q = r22 * r2Inv;
         const force = (q - 1) * Math.exp(-q) * s;
         this.velocity[k] = Math.max(-1.2, Math.min(1.2, this.velocity[k] + force));
       }
@@ -38639,7 +39091,7 @@ class FreshBlood {
   }
   add(x, z, amount, radius) {
     const { cols, rows, dx, dz, depths, value, dryThreshold } = this;
-    const r2 = radius * radius;
+    const r22 = radius * radius;
     const i0 = Math.max(0, Math.floor((x - 2 * radius) / dx));
     const i1 = Math.min(cols - 1, Math.ceil((x + 2 * radius) / dx));
     const j0 = Math.max(0, Math.floor((z - 2 * radius) / dz));
@@ -38650,7 +39102,7 @@ class FreshBlood {
         if (depths[k] < dryThreshold)
           continue;
         const d2 = (i2 * dx - x) ** 2 + (j * dz - z) ** 2;
-        value[k] = Math.min(1, value[k] + amount * Math.exp(-d2 / r2));
+        value[k] = Math.min(1, value[k] + amount * Math.exp(-d2 / r22));
         this.active = true;
       }
     }
@@ -40323,14 +40775,14 @@ class DivFreeNoiseField extends NoiseFieldBase {
   reproject(pos, o, tau1, tau2, t, iterations = 1, maxStep = Infinity) {
     for (let it = 0;it < iterations; it++) {
       const p = this.potentials(pos[o], pos[o + 1], pos[o + 2], t, _p4);
-      const r1 = tau1 - p[0], r2 = tau2 - p[4];
+      const r1 = tau1 - p[0], r22 = tau2 - p[4];
       const a11 = p[1] * p[1] + p[2] * p[2] + p[3] * p[3];
       const a12 = p[1] * p[5] + p[2] * p[6] + p[3] * p[7];
       const a22 = p[5] * p[5] + p[6] * p[6] + p[7] * p[7];
       const det = a11 * a22 - a12 * a12;
       if (!(det > 0.000000000001 * a11 * a22))
         return;
-      const l1 = (a22 * r1 - a12 * r2) / det, l2 = (a11 * r2 - a12 * r1) / det;
+      const l1 = (a22 * r1 - a12 * r22) / det, l2 = (a11 * r22 - a12 * r1) / det;
       const dx = l1 * p[1] + l2 * p[5], dy = l1 * p[2] + l2 * p[6], dz = l1 * p[3] + l2 * p[7];
       if (dx * dx + dy * dy + dz * dz > maxStep * maxStep)
         return;
@@ -40373,9 +40825,9 @@ function bridsonRamp(r, outD, k) {
     outD[k] = 0;
     return 1;
   }
-  const r2 = r * r;
-  outD[k] = 15 / 8 - 30 / 8 * r2 + 15 / 8 * r2 * r2;
-  return 15 / 8 * r - 10 / 8 * r2 * r + 3 / 8 * r2 * r2 * r;
+  const r22 = r * r;
+  outD[k] = 15 / 8 - 30 / 8 * r22 + 15 / 8 * r22 * r22;
+  return 15 / 8 * r - 10 / 8 * r22 * r + 3 / 8 * r22 * r22 * r;
 }
 var _rd = new Float64Array(1);
 
@@ -43068,11 +43520,11 @@ class FlipFluid {
   }
   applyWaveImpulse(center, impulseVel, radius = 1.4) {
     const { positions: P, velocities: V, foam, count, maxSpeed } = this;
-    const r2 = radius * radius;
+    const r22 = radius * radius;
     for (let p = 0;p < count; p++) {
       const dx = P[p * 3] - center[0], dy = P[p * 3 + 1] - center[1], dz = P[p * 3 + 2] - center[2];
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 >= r2)
+      if (d2 >= r22)
         continue;
       const w = 1 - Math.sqrt(d2) / radius;
       const vx = V[p * 3] + impulseVel[0] * w, vy = V[p * 3 + 1] + impulseVel[1] * w, vz = V[p * 3 + 2] + impulseVel[2] * w;
@@ -46310,16 +46762,16 @@ class GlintNdfReference {
   }
   mapTinv(ux, uy, alpha) {
     const [ax, ay] = this.alpha(alpha);
-    const r2 = Math.min(ux * ux + uy * uy, 0.999999);
+    const r22 = Math.min(ux * ux + uy * uy, 0.999999);
     let x, y, z;
     if (this.beckmann) {
-      const q = -Math.log(1 - r2);
-      const k = r2 > 0.000000000001 ? Math.sqrt(q / r2) : 0;
+      const q = -Math.log(1 - r22);
+      const k = r22 > 0.000000000001 ? Math.sqrt(q / r22) : 0;
       x = -ax * ux * k;
       y = -ay * uy * k;
       z = 1;
     } else {
-      z = 1 - r2;
+      z = 1 - r22;
       const k = Math.sqrt(1 + z);
       x = ax * ux * k;
       y = ay * uy * k;
@@ -47797,7 +48249,7 @@ class SpatialHash {
   }
   query(pos, x, y, z, radius, out, exclude = -1) {
     const { cellStart, sorted, inv, visited } = this;
-    const r2 = radius * radius;
+    const r22 = radius * radius;
     const cx = Math.floor(x * inv), cy = Math.floor(y * inv), cz = Math.floor(z * inv);
     let nv = 0;
     let n = 0;
@@ -47820,7 +48272,7 @@ class SpatialHash {
             if (j === exclude)
               continue;
             const ex = pos[j * 3] - x, ey = pos[j * 3 + 1] - y, ez = pos[j * 3 + 2] - z;
-            if (ex * ex + ey * ey + ez * ez < r2 && n < cap)
+            if (ex * ex + ey * ey + ez * ez < r22 && n < cap)
               out[n++] = j;
           }
         }
@@ -50355,11 +50807,11 @@ class HairRenderer {
     this.volumeBounds.min.copy(_center).addScalar(-0.5 * m - pad3);
     this.volumeBounds.max.copy(_center).addScalar(0.5 * m + pad3);
     this.volumeBounds.getSize(this._volumeMat.uniforms.uVolSize.value);
-    let r2 = 0;
+    let r22 = 0;
     for (let i2 = 0;i2 < p.length; i2 += 3)
-      r2 = Math.max(r2, (p[i2] - _center.x) ** 2 + (p[i2 + 1] - _center.y) ** 2 + (p[i2 + 2] - _center.z) ** 2);
+      r22 = Math.max(r22, (p[i2] - _center.x) ** 2 + (p[i2 + 1] - _center.y) ** 2 + (p[i2 + 2] - _center.z) ** 2);
     this._boundCenter = _center.clone();
-    this._boundRadius = Math.sqrt(r2) + this.strands.radius * 2;
+    this._boundRadius = Math.sqrt(r22) + this.strands.radius * 2;
     this._volumeDirty = true;
   }
   _uploadFiber() {
@@ -50722,7 +51174,7 @@ class HairPathReference {
   trace(ox, oy, oz, dx, dy, dz, tMin, tMax, excl, anyHit) {
     const { minX, minY, minZ, cell, nx, ny, nz } = this.grid;
     const r = this.strands.radius;
-    const r2 = r * r;
+    const r22 = r * r;
     const A = this.segA, D = this.segD, Ls = this.segLen;
     const per = this.segVerts;
     const exclStrand = excl >= 0 ? Math.floor(excl / per) : -1;
@@ -50799,7 +51251,7 @@ class HairPathReference {
         if (a < 0.00000000000001)
           continue;
         const b = wx * vx + wy * vy + wz * vz;
-        const cc = vx * vx + vy * vy + vz * vz - r2;
+        const cc = vx * vx + vy * vy + vz * vz - r22;
         if (cc <= 0)
           continue;
         const disc = b * b - a * cc;
@@ -56469,11 +56921,11 @@ function sampleDensityTexture(tex, u, v, w) {
   const x0 = Math.floor(fx), y0 = Math.floor(fy), z0 = Math.floor(fz);
   const x1 = Math.min(nx - 1, x0 + 1), y1 = Math.min(ny - 1, y0 + 1), z1 = Math.min(nz - 1, z0 + 1);
   const ax = fx - x0, ay = fy - y0, az = fz - z0;
-  const r0 = nx * (y0 + ny * z0), r1 = nx * (y1 + ny * z0), r2 = nx * (y0 + ny * z1), r33 = nx * (y1 + ny * z1);
+  const r0 = nx * (y0 + ny * z0), r1 = nx * (y1 + ny * z0), r22 = nx * (y0 + ny * z1), r34 = nx * (y1 + ny * z1);
   const c00 = data[r0 + x0] * (1 - ax) + data[r0 + x1] * ax;
   const c10 = data[r1 + x0] * (1 - ax) + data[r1 + x1] * ax;
-  const c01 = data[r2 + x0] * (1 - ax) + data[r2 + x1] * ax;
-  const c11 = data[r33 + x0] * (1 - ax) + data[r33 + x1] * ax;
+  const c01 = data[r22 + x0] * (1 - ax) + data[r22 + x1] * ax;
+  const c11 = data[r34 + x0] * (1 - ax) + data[r34 + x1] * ax;
   return ((c00 * (1 - ay) + c10 * ay) * (1 - az) + (c01 * (1 - ay) + c11 * ay) * az) * textureScale(data);
 }
 function makeValueNoise(rng) {
@@ -58328,9 +58780,9 @@ class ConvexPolyhedron3D {
     let hx = 0, hy = 0, hz = 0;
     for (let i2 = 0;i2 < this.vertexCount; i2++) {
       const x = V[i2 * 3], y = V[i2 * 3 + 1], z = V[i2 * 3 + 2];
-      const r2 = x * x + y * y + z * z;
-      if (r2 > maxR2)
-        maxR2 = r2;
+      const r22 = x * x + y * y + z * z;
+      if (r22 > maxR2)
+        maxR2 = r22;
       if (Math.abs(x) > hx)
         hx = Math.abs(x);
       if (Math.abs(y) > hy)
@@ -64271,25 +64723,25 @@ class MpmSandMud3D {
     return added;
   }
   sprayWater(worldPoint, radius = 0.85, amount = 0.65) {
-    const r2 = radius * radius;
+    const r22 = radius * radius;
     for (let p = 0;p < this.particleCount; p++) {
       const dx = this.px[p] - worldPoint[0];
       const dy = this.py[p] - worldPoint[1];
       const dz = this.pz[p] - worldPoint[2];
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < r2) {
-        this.saturation[p] = clamp11(this.saturation[p] + amount * (1 - d2 / r2), 0, 1);
+      if (d2 < r22) {
+        this.saturation[p] = clamp11(this.saturation[p] + amount * (1 - d2 / r22), 0, 1);
       }
     }
   }
   applyWheelExcavation(center, wheelVel, radius = 0.45) {
-    const r2 = radius * radius;
+    const r22 = radius * radius;
     for (let p = 0;p < this.particleCount; p++) {
       const dx = this.px[p] - center[0];
       const dy = this.py[p] - center[1];
       const dz = this.pz[p] - center[2];
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < r2) {
+      if (d2 < r22) {
         const w = 1 - Math.sqrt(d2) / radius;
         this.vx[p] += (wheelVel[0] - this.vx[p]) * 0.65 * w;
         this.vy[p] += Math.max(0.8, wheelVel[1]) * 0.55 * w;
@@ -65894,12 +66346,12 @@ function evalDivergenceFreeTriadKernel(px, py, pz, kernels, outVel = new Float64
     const rx = px - kn.center[0], ry = py - kn.center[1], rz = pz - kn.center[2];
     const wx = kn.weight[0], wy = kn.weight[1], wz = kn.weight[2];
     const invS2 = 1 / Math.max(0.000001, kn.sigma * kn.sigma);
-    const r2 = rx * rx + ry * ry + rz * rz;
-    const s = 0.5 * r2 * invS2;
+    const r22 = rx * rx + ry * ry + rz * rz;
+    const s = 0.5 * r22 * invS2;
     if (s > 18)
       continue;
     const e = Math.exp(-s);
-    const diag = e * (2 - r2 * invS2) * invS2;
+    const diag = e * (2 - r22 * invS2) * invS2;
     const offScale = e * invS2 * invS2;
     const rDotW = rx * wx + ry * wy + rz * wz;
     ux += diag * wx + offScale * rx * rDotW;
@@ -70171,9 +70623,9 @@ class MonotoneTrack {
         continue;
       }
       const alpha = m[k * ch + c] / d, beta = m[(k + 1) * ch + c] / d;
-      const r2 = alpha * alpha + beta * beta;
-      if (r2 > 9) {
-        const s = 3 / Math.sqrt(r2);
+      const r22 = alpha * alpha + beta * beta;
+      if (r22 > 9) {
+        const s = 3 / Math.sqrt(r22);
         m[k * ch + c] = s * alpha * d;
         m[(k + 1) * ch + c] = s * beta * d;
       }
@@ -74618,9 +75070,9 @@ function polygonHitsCircle2D(poly, cx, cy, r) {
     return false;
   if (pointInPolygon2D(cx, cy, poly))
     return true;
-  const r2 = r * r;
+  const r22 = r * r;
   for (let i2 = 0, j = poly.length - 1;i2 < poly.length; j = i2++) {
-    if (distPointToSegSq(cx, cy, poly[j][0], poly[j][1], poly[i2][0], poly[i2][1]) <= r2) {
+    if (distPointToSegSq(cx, cy, poly[j][0], poly[j][1], poly[i2][0], poly[i2][1]) <= r22) {
       return true;
     }
   }
@@ -74947,7 +75399,7 @@ class LaneGrid2D {
     return best;
   }
   entitiesInRadius(entities, x, y, r, { row = null, maxRowDelta = Infinity, predicate = null } = {}) {
-    const r2 = r * r;
+    const r22 = r * r;
     const out = [];
     for (let i2 = 0;i2 < entities.length; i2++) {
       const e = entities[i2];
@@ -74957,7 +75409,7 @@ class LaneGrid2D {
         continue;
       const dx = e.x - x;
       const dy = (e.y ?? this.laneFeetY(e.row ?? 0)) - y;
-      if (dx * dx + dy * dy <= r2 && (!predicate || predicate(e)))
+      if (dx * dx + dy * dy <= r22 && (!predicate || predicate(e)))
         out.push(e);
     }
     return out;
@@ -76454,12 +76906,12 @@ class SakugaFx2D {
     const emb = fx.emb;
     for (let i2 = 0;i2 < E2; i2++) {
       const r1 = emb[i2 * 2];
-      const r2 = emb[i2 * 2 + 1];
-      const q = t * (0.35 + 0.3 * r1) + r2;
+      const r22 = emb[i2 * 2 + 1];
+      const q = t * (0.35 + 0.3 * r1) + r22;
       const lf = q - Math.floor(q);
       const d = len2 * (0.25 + 1.5 * lf);
       const side = (r1 - 0.5) * spread * 1.6 * d + Math.sin(t * 2 + i2) * len2 * 0.05 * lf;
-      const a = Math.sin(Math.PI * lf) * (0.35 + 0.4 * r2) * pw;
+      const a = Math.sin(Math.PI * lf) * (0.35 + 0.4 * r22) * pw;
       if (!(a > 0))
         continue;
       const rr = fx.emberSize * (1.2 - 0.6 * lf) * (0.7 + r1);
@@ -76609,6 +77061,7 @@ export {
   panGains,
   packLightmapAtlasUvs,
   openAssetPack,
+  normalizeSelfTestAssertions,
   normalizeLufs,
   normalizeClipMeta,
   normalizeCatalog2D,
@@ -76666,6 +77119,7 @@ export {
   fbmNoise3,
   extractSurfaceTriangles,
   extractMontageThreats,
+  evaluateMobileViewportAudit,
   evalSphericalGaussian,
   evalDivergenceFreeTriadKernel,
   evalAnisotropicSG,
@@ -76756,6 +77210,7 @@ export {
   auditShaderComplexity,
   auditOverdraw,
   auditOpenWorldSuite,
+  auditKinematicsTelemetry,
   auditHighSpeedFall,
   auditGpuFrameTimeDelta,
   auditGlideEnergy,
@@ -76764,6 +77219,7 @@ export {
   auditCollisionPenetration,
   auditCeilingCollision,
   auditActiveParticleCount,
+  audit3dKinematicsSource,
   attachDivFreeFlow,
   arenaYawToActorYaw,
   applySpineDeform,
@@ -76906,6 +77362,7 @@ export {
   LegIKRig,
   LaneGrid2D,
   KuwaharaPass,
+  KinematicsTelemetry,
   KeyboardPauseMenu,
   InstancedScatter,
   Input,

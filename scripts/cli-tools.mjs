@@ -2,7 +2,8 @@
 // Eliminates per-game boilerplate server.js / server.py / build-pages.mjs scripts.
 import { cp, mkdir, rm, stat, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, extname, join, normalize, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 
@@ -44,7 +45,7 @@ function pickDir(...candidates) {
 
 /** Resolves 3a engine root + Three.js + three-mesh-bvh directories relative to a game root. */
 export function resolveEnginePaths(gameRoot, engineRoot = null) {
-  const pkgRoot = resolve(import.meta.dir, "..");
+  const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const root = resolve(gameRoot);
   const threeADir = pickDir(
     engineRoot && resolve(engineRoot),

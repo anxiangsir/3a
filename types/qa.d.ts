@@ -343,3 +343,73 @@ export function computeHdrFlip(
 ): { mean: number; median: number; p95: number; max: number; exposures: number[]; width: number; height: number; errorMap: Float32Array };
 
 export function buildFlipMagmaHeatmapRgba(errorMap: ArrayLike<number>, width: number, height: number): Uint8Array;
+
+export interface KinematicsTelemetrySnapshot {
+  frames: number;
+  boneCount: number;
+  walkZeroFlips: number;
+  maxBoneStepRad: number;
+  maxBoneRadPerSec: number;
+  maxYawStepRad: number;
+  maxYawRadPerSec: number;
+  overExtendedIkCount: number;
+}
+
+export class KinematicsTelemetry {
+  walkHigh: number;
+  walkLow: number;
+  minDt: number;
+  warmupFrames: number;
+  frames: number;
+  maxBoneStepRad: number;
+  maxBoneRadPerSec: number;
+  maxYawStepRad: number;
+  maxYawRadPerSec: number;
+  walkZeroFlips: number;
+  overExtendedIkCount: number;
+  constructor(opts?: {
+    bones?: Iterable<{ quaternion: { x: number; y: number; z: number; w: number } }> | null;
+    walkHigh?: number;
+    walkLow?: number;
+    minDt?: number;
+    warmupFrames?: number;
+  });
+  setBones(bones: Iterable<{ quaternion: { x: number; y: number; z: number; w: number } }> | null): this;
+  reset(): this;
+  recordIkReach(rawDist: number, maxReach: number): boolean;
+  sample(opts?: {
+    dt?: number;
+    yaw?: number | null;
+    walk01?: number | null;
+    bones?: Iterable<{ quaternion: { x: number; y: number; z: number; w: number } }> | null;
+    ikOverExtended?: boolean;
+  }): number;
+  snapshot(): KinematicsTelemetrySnapshot;
+}
+
+export function normalizeSelfTestAssertions(raw: unknown, opts?: { maxChecks?: number }): QaCheckResult[];
+
+export function auditKinematicsTelemetry(
+  raw: KinematicsTelemetrySnapshot | Record<string, KinematicsTelemetrySnapshot> | null | undefined,
+  opts?: {
+    minFrames?: number;
+    minIkFrames?: number;
+    maxWalkZeroFlips?: number;
+    maxBoneRadPerSec?: number;
+    maxBoneStepRad?: number;
+    maxYawRadPerSec?: number;
+    maxYawStepRad?: number;
+    maxOverExtendedIkRatio?: number;
+    maxRigs?: number;
+  },
+): QaCheckResult[];
+
+export function audit3dKinematicsSource(
+  sources: Map<string, string> | Array<[string, string]> | Record<string, string>,
+  opts?: { hasFixedLogicTick?: boolean },
+): QaCheckResult;
+
+export function evaluateMobileViewportAudit(
+  metrics: { width?: number; height?: number; scrollWidth?: number; overflowElements?: string[] } | null | undefined,
+  opts?: { expectedWidth?: number; expectedHeight?: number; maxScrollOverflowPx?: number },
+): QaCheckResult;
